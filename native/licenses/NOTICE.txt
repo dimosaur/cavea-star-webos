@@ -1,0 +1,38 @@
+Cavea Star is free software under the GNU General Public License, version 3 only (GPL-3.0.txt).
+Source: https://github.com/dimosaur/cavea-star-webos
+
+It is a modified version of StremioOrigin (https://github.com/stremio-origin/webos, GPL-3.0): the drawing, text,
+pictures, storage, network and platform code come from there.
+
+isa/inputstream.adaptive.so is Kodi's inputstream.adaptive, tag 22.3.24-Piers, modified for webOS 26 (GPL-2.0-or-later,
+inputstream.adaptive/). Its source is https://github.com/xbmc/inputstream.adaptive; the changes and the build are
+native/isa/isa-webos26.patch and native/isa/build.sh in the source above. Built into it:
+- Bento4 1.6.0-641, Kodi's version (GPL-2.0-or-later): https://github.com/xbmc/Bento4
+- webm_parser (BSD-3-Clause), mpegts (GPL-2.0-or-later) and the MD5 code (RSA-MD): inputstream.adaptive/
+- pugixml 1.16: MIT, Copyright (c) 2006-2026 Arseny Kapoulkine
+- JSON for Modern C++ 3.12.0: MIT, Copyright (c) 2013-2025 Niels Lohmann
+
+In the app:
+- Kodi's add-on headers (GPL-2.0-or-later, inputstream.adaptive/GPL-2.0-or-later)
+- FreeType (freetype-LICENSE.TXT), HarfBuzz (harfbuzz-COPYING), FriBidi (LGPL-2.1-or-later, fribidi-COPYING),
+  libwebp (libwebp-COPYING), cJSON (cjson-LICENSE)
+- stb_image and stb_image_write: MIT, Copyright (c) 2017 Sean Barrett
+- Icons: Google's Material Icons (Apache-2.0, the text is in assets/fonts/subs/LICENSE-ROBOTO-SLAB.txt) and
+  Lucide (lucide-ISC.txt)
+- Fonts: their licences are beside them in assets/fonts
+- The list of certificate authorities, assets/cacert.pem: Mozilla's, as curl publishes it (MPL-2.0)
+
+The MIT licence, for the works named above:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

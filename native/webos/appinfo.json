@@ -1,0 +1,13 @@
+{
+  "id": "io.github.dimosaur.caveastar",
+  "version": "0.0.1",
+  "vendor": "dimosaur",
+  "type": "native",
+  "main": "cavea-native",
+  "title": "Cavea Star",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "handlesRelaunch": true,
+  "nativeLifeCycleInterfaceVersion": 2,
+  "requiredMemory": 300
+}

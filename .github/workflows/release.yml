@@ -1,0 +1,210 @@
+name: Release
+
+# Releases when a push to dev carries a package.json version that has no
+# v<version> tag yet. Notes come from the "## <version>" section of CHANGELOG.md
+# ("## 1.2.0 — Title" also sets the release title); npm test fails without it.
+#
+# Builds the native app (native/build.sh: the app and the patched
+# inputstream.adaptive, in Docker with the webOS buildroot toolchain), packages
+# the IPK, creates the v<version> tag and GitHub release with it, and deploys the
+# Homebrew Channel repository to GitHub Pages:
+# https://<owner>.github.io/<repo>/api/apps.json
+# (Settings → Pages → Source: GitHub Actions; the github-pages environment
+# must allow the dev branch.)
+#
+# build (read-only) runs the project, the toolchain and LG's CLI; release (write
+# access) only publishes what build produced.
+#
+# If a job fails after the tag exists (e.g. the Pages deploy), use "Re-run failed
+# jobs" (GitHub allows it for 30 days; the artifacts are kept as long): a full
+# re-run sees the tag and skips everything. If gh release create failed while
+# uploading, delete the draft release it left first.
+
+on:
+  push:
+    branches: [dev]
+
+permissions: {}
+
+# Runs one at a time, so two quick pushes of one version can't both release it.
+# A newer pending run replaces an older pending one; its package.json is newer.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(jq -r .version package.json)
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::package.json version \"$v\" is not MAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$v" 2>&1); then
+            echo "v$v is already released"
+          elif grep -q 'HTTP 404' <<<"$out"; then
+            echo "version=$v" >> "$GITHUB_OUTPUT"
+            echo "Release v$v"
+          else
+            echo "$out" >&2
+            exit 1
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: v${{ needs.check.outputs.version }}
+      # openlgtv/buildroot-nc4 release 2026.11-webos, the x86_64 host build (the runner's)
+      TC_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/2026.11-webos/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
+      TC_SHA256: 6037927d651a0ee7721337af5ee23f015cde5cfac298cd457db9d5f3df6c56f6
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+      # the build image and the toolchain in its volume, as in docs/build.md
+      - name: Toolchain
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tc.tar.gz" "$TC_URL"
+          echo "$TC_SHA256  $RUNNER_TEMP/tc.tar.gz" | sha256sum -c -
+          docker build -q -t isa-webos-build native/docker
+          docker volume create isa-tc
+          docker run --rm -v isa-tc:/opt/tc -v "$RUNNER_TEMP":/dl:ro isa-webos-build sh -c \
+            'tar -xzf /dl/tc.tar.gz -C /opt/tc && /opt/tc/arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh'
+          rm "$RUNNER_TEMP/tc.tar.gz"
+
+      - name: Build
+        run: native/build.sh
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          node scripts/ares.mjs ares-package native/pkg -o dist
+          ls -l dist
+
+      # Homebrew Channel repository: apps.json with the manifest inline
+      # (format: repo.webosbrew.org/schemas/api/PackageManifest.json), plus the
+      # same manifest as a release asset. Homebrew Channel shows no release notes;
+      # its app page shows description.html (fullDescriptionUrl) instead.
+      - name: Homebrew Channel repository
+        run: |
+          app=native/pkg/appinfo.json
+          id=$(jq -r .id "$app")
+          ipk="${id}_${VERSION}_arm.ipk"
+          test -f "dist/$ipk"
+          download="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          pages="https://$owner.github.io/${GITHUB_REPOSITORY#*/}"
+
+          desc=$(jq -r .description package.json)
+          mkdir -p site/api
+          cp native/webos/largeIcon.png site/icon.png
+          node scripts/description.mjs "$VERSION" > site/description.html
+
+          jq -n \
+            --slurpfile app "$app" \
+            --arg icon "$pages/icon.png" \
+            --arg desc "$desc" \
+            --arg source "https://github.com/$GITHUB_REPOSITORY" \
+            --arg ipkUrl "$download/$ipk" \
+            --arg sha256 "$(sha256sum "dist/$ipk" | cut -d' ' -f1)" \
+            --argjson size "$(wc -c < "dist/$ipk")" \
+            '{id: $app[0].id, version: $app[0].version, type: $app[0].type, title: $app[0].title,
+              iconUri: $icon, appDescription: $desc, sourceUrl: $source, rootRequired: false,
+              ipkUrl: $ipkUrl, ipkHash: {sha256: $sha256}, ipkSize: $size}' \
+            > "dist/$id.manifest.json"
+
+          jq -n \
+            --slurpfile m "dist/$id.manifest.json" \
+            --arg desc "$desc" \
+            --arg manifestUrl "$download/$id.manifest.json" \
+            --arg fullDescriptionUrl "$pages/description.html" \
+            '{packages: [{id: $m[0].id, title: $m[0].title, iconUri: $m[0].iconUri,
+                          shortDescription: $desc, fullDescriptionUrl: $fullDescriptionUrl,
+                          manifestUrl: $manifestUrl,
+                          manifest: $m[0], pool: "main"}],
+              paging: {page: 1, count: 1, maxPage: 1, itemsTotal: 1, prevUrl: null, nextUrl: null}}' \
+            > site/api/apps.json
+
+          cat site/api/apps.json
+
+      - name: Release notes
+        run: |
+          mkdir -p release
+          cp dist/*.ipk dist/*.manifest.json release/
+          node scripts/changelog.mjs "$VERSION" > release/notes.md
+          node scripts/changelog.mjs --title "$VERSION" > release/title.txt
+
+      # Uploaded by build, before tagging: once the tag exists, only "Re-run
+      # failed jobs" reaches release and pages, and they need these artifacts.
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+          retention-days: 30 # default 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: v${{ needs.check.outputs.version }}
+    steps:
+      # No checkout and no project code: only publishes the build's files.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Tag and publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" \
+            release/*.ipk release/*.manifest.json \
+            --target "$GITHUB_SHA" \
+            --title "$(cat release/title.txt)" \
+            --notes-file release/notes.md
+
+  pages:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}api/apps.json
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,0 +1,122 @@
+diff --git a/lib/cdm/cdm/media/cdm/cdm_adapter.cc b/lib/cdm/cdm/media/cdm/cdm_adapter.cc
+index 57101c2..1042c83 100644
+--- a/lib/cdm/cdm/media/cdm/cdm_adapter.cc
++++ b/lib/cdm/cdm/media/cdm/cdm_adapter.cc
+@@ -14,6 +14,7 @@
+ #include <chrono>
+ #include <cstring>
+ #include <thread>
++#include <vector>
+ 
+ #include <sys/stat.h>
+ 
+@@ -590,8 +591,35 @@ void CdmAdapter::OnQueryOutputProtectionStatus(cdm::QueryResult result,
+ 
+ /******************************** HOST *****************************************/
+ 
++#ifdef TARGET_WEBOS
++namespace
++{
++class HeapBuffer : public cdm::Buffer
++{
++public:
++  explicit HeapBuffer(uint32_t capacity) : data_(capacity) {}
++  void Destroy() override { delete this; }
++  uint32_t Capacity() const override { return static_cast<uint32_t>(data_.size()); }
++  uint8_t* Data() override { return data_.data(); }
++  void SetSize(uint32_t size) override { size_ = size; }
++  uint32_t Size() const override { return size_; }
++
++private:
++  std::vector<uint8_t> data_;
++  uint32_t size_{0};
++};
++} // namespace
++#endif
++
+ cdm::Buffer* CdmAdapter::Allocate(uint32_t capacity)
+ {
++#ifdef TARGET_WEBOS
++  // Like Chromium on webOS: hand the CDM a buffer of the size it asks for.
++  Log(LogLevel::DEBUG, "Allocate(%u), preset buffer %s", capacity,
++      active_buffer_ ? "present" : "absent");
++  if (!active_buffer_)
++    return new HeapBuffer(capacity);
++#endif
+   if (active_buffer_)
+   return active_buffer_;
+   else
+diff --git a/src/decrypters/widevine/WVCencSingleSampleDecrypter.cpp b/src/decrypters/widevine/WVCencSingleSampleDecrypter.cpp
+index 80c1c0d..0bf7669 100644
+--- a/src/decrypters/widevine/WVCencSingleSampleDecrypter.cpp
++++ b/src/decrypters/widevine/WVCencSingleSampleDecrypter.cpp
+@@ -32,10 +32,6 @@ using namespace UTILS;
+ 
+ namespace
+ {
+-#ifdef TARGET_WEBOS
+-constexpr size_t DECRYPTION_SVP_MARGIN = 64;
+-#endif
+-
+ cdm::StreamType ToCdmStreamType(DRM::DRMMediaType stream_type)
+ {
+   switch (stream_type)
+@@ -650,27 +646,47 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
+ #ifdef TARGET_WEBOS
+     // Prepare CDM input using rebuiltSubs
+     cdm::InputBuffer_2 cdmIn;
+-    SetInput(cdmIn, payload, static_cast<uint32_t>(rebuiltSubs.size()), iv, fragInfo, rebuiltSubs);
+-
+-    m_decryptOut.Reserve(payload.GetDataSize() + dataOut.GetDataSize() + DECRYPTION_SVP_MARGIN);
+-    m_decryptOut.SetDataSize(0);
+-
+-    CdmBuffer buf = &m_decryptOut;
++    // The webOS 26 CDM rejects unencrypted input, so describe a clear sample as an encrypted
++    // one whose bytes are all clear: the CDM then only wraps it for the secure pipeline.
++    static constexpr uint8_t ZERO_IV[16]{};
++    if (!iv)
++      rebuiltSubs.assign(1, {static_cast<uint32_t>(payload.GetDataSize()), 0u});
++    SetInput(cdmIn, payload, static_cast<uint32_t>(rebuiltSubs.size()), iv ? iv : ZERO_IV,
++             fragInfo, rebuiltSubs);
++
++    // No preset output buffer: the CDM allocates what it needs through Host::Allocate,
++    // as Chromium's CdmAdapter::Decrypt on webOS does.
+     CdmDecryptedBlock cdmOut;
+-    cdmOut.SetDecryptedBuffer(&buf);
+ 
+     CheckLicenseRenewal();
+ 
+     cdm::Status ret = m_cdmAdapter->GetCDM()->Decrypt(cdmIn, &cdmOut, ToCdmStreamType(streamType));
+-    if (ret != cdm::kSuccess)
++    cdm::Buffer* outBuf = cdmOut.DecryptedBuffer();
++    if (ret != cdm::kSuccess || !outBuf)
+     {
+-      LOG::LogF(LOGERROR, "[DecryptSampleData] CDM->Decrypt failed, status=%d",
+-                static_cast<int>(ret));
++      LOG::LogF(LOGERROR,
++                "[DecryptSampleData] CDM->Decrypt failed, status=%d, type=%d, scheme=%d, "
++                "size=%u, subs=%u, kid=%u, prefix=%u, out=%u",
++                static_cast<int>(ret), static_cast<int>(streamType),
++                static_cast<int>(cdmIn.encryption_scheme), cdmIn.data_size,
++                cdmIn.num_subsamples, cdmIn.key_id_size, dataOut.GetDataSize(),
++                outBuf ? outBuf->Size() : 0);
++      if (outBuf)
++        outBuf->Destroy();
+       return AP4_ERROR_INVALID_FORMAT;
+     }
+ 
++    static bool loggedOk[3]{};
++    if (!loggedOk[static_cast<int>(streamType) % 3])
++    {
++      loggedOk[static_cast<int>(streamType) % 3] = true;
++      LOG::LogF(LOGDEBUG, "[DecryptSampleData] CDM->Decrypt ok, type=%d, clear=%d, size=%u, out=%u",
++                static_cast<int>(streamType), iv ? 0 : 1, cdmIn.data_size, outBuf->Size());
++    }
++
+     // Prefix (if any) + SVP-wrapped payload
+-    dataOut.AppendData(m_decryptOut.GetData(), m_decryptOut.GetDataSize());
++    dataOut.AppendData(outBuf->Data(), outBuf->Size());
++    outBuf->Destroy();
+ #else
+     // Prefix (if IV) + raw payload
+     dataOut.AppendData(payload.GetData(), payload.GetDataSize());

@@ -1,0 +1,10 @@
+# Cross toolchain: openlgtv/buildroot-nc4 arm-webos-linux-gnueabi SDK, mounted at /opt/tc.
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR arm)
+set(TC /opt/tc/arm-webos-linux-gnueabi_sdk-buildroot)
+set(CMAKE_C_COMPILER ${TC}/bin/arm-webos-linux-gnueabi-gcc)
+set(CMAKE_CXX_COMPILER ${TC}/bin/arm-webos-linux-gnueabi-g++)
+set(CMAKE_SYSROOT ${TC}/arm-webos-linux-gnueabi/sysroot)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
