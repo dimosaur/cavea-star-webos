@@ -30,7 +30,7 @@ int osk_key(Osk *k, int key, char *buf, size_t cap) {
   else if (key == K_RIGHT) { if (k->c < ncols(k->r) - 1) k->c++; }
   else if (key == K_UP) { if (k->r > 0) { int fx = (int)(key_x(k->r, k->c) + key_w(k->r, k->c) / 2); k->r--; k->c = fx / (int)(KW + GAP); if (k->c >= ncols(k->r)) k->c = ncols(k->r) - 1; } else return 0; }
   else if (key == K_DOWN) { if (k->r < 4) { int fx = (int)(key_x(k->r, k->c) + key_w(k->r, k->c) / 2); k->r++; if (k->r == 4) { k->c = 0; for (int i = 0; i < 4; i++) if (fx >= key_x(4, i)) k->c = i; } else if (k->c >= ncols(k->r)) k->c = ncols(k->r) - 1; } }
-  else if (key == K_OK) { size_t n = strlen(buf);
+  else if (key == K_OK) { size_t n = strlen(buf); if (k->r < 4 || k->c == 1 || k->c == 2) app_ok_repeats();
     if (k->r < 4) { if (n + 1 < cap) { buf[n] = key_ch(k, k->r, k->c); buf[n + 1] = 0; } if (k->shift == 1) k->shift = 0; }
     else if (k->c == 0) k->shift = (k->shift + 1) % 3; else if (k->c == 1) { if (n + 1 < cap && n && buf[n - 1] != ' ') { buf[n] = ' '; buf[n + 1] = 0; } }
     else if (k->c == 2) { if (n) { n--; while (n && (buf[n] & 0xc0) == 0x80) n--; buf[n] = 0; } }

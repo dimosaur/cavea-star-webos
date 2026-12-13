@@ -6,6 +6,8 @@
 
 void store_init(const char *dataDir);
 const char *store_get(const char *key, const char *def);
+const char *store_kept(const char *key, const char *def); /* past a preview */
+void        store_preview(const char *key, const char *value); /* shown in place of the kept one until the next, never written; NULL: none */
 void        store_set(const char *key, const char *value);
 void        store_remove(const char *key);
 unsigned    store_serial(void);    /* bumps on every change: a value read once stays good while it holds */

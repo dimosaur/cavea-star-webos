@@ -48,9 +48,16 @@ static cJSON *find(const char *k) {
 static unsigned serial = 1;
 unsigned store_serial(void) { return serial; }
 static void touch(void) { dirty = 1; dirtyAt = SDL_GetTicks(); stale = 1; serial++; }
-const char *store_get(const char *k, const char *def) { cJSON *v = find(k); return cJSON_IsString(v) && v->valuestring ? v->valuestring : def; }
+static struct { char k[32], v[32]; } pv;
+void store_preview(const char *k, const char *val) {
+  if (!val) k = val = "";
+  if (!strcmp(pv.k, k) && !strcmp(pv.v, val)) return;
+  snprintf(pv.k, sizeof pv.k, "%s", k); snprintf(pv.v, sizeof pv.v, "%s", val); serial++;
+}
+const char *store_get(const char *k, const char *def) { return pv.k[0] && !strcmp(k, pv.k) ? pv.v : store_kept(k, def); }
+const char *store_kept(const char *k, const char *def) { cJSON *v = find(k); return cJSON_IsString(v) && v->valuestring ? v->valuestring : def; }
 void store_set(const char *k, const char *val) {
-  const char *cur = store_get(k, NULL); if (cur && !strcmp(cur, val)) return;
+  const char *cur = store_kept(k, NULL); if (cur && !strcmp(cur, val)) return;
   cJSON_DeleteItemFromObjectCaseSensitive(root, k); cJSON_AddStringToObject(root, k, val); touch(); }
 void store_remove(const char *k) { if (find(k)) { cJSON_DeleteItemFromObjectCaseSensitive(root, k); touch(); } }
 /* cache files are written on a thread of their own: a disk write in the middle of a frame was a long frame on the TV

@@ -3,6 +3,7 @@
    (the TV's own keyboard where the TV's SDL has one, else the app's drawn below; a Mac types with its keyboard). The
    password is wiped once sent. */
 #include "screens/screens.h"
+#include "screens/whos.h"
 #include "screens/common.h"
 #include "core/app.h"
 #include "core/cavea.h"
@@ -48,7 +49,7 @@ static void done(int ok, const char *err, void *ud) {
   if (ok) {
     char m[160]; snprintf(m, sizeof m, tr("Signed in as %s"), cavea_user_name());
     app_toast(cavea_user_name()[0] ? m : tr("Signed in with your cavea.plus account"));
-    if (app_screen() == SCR_LOGIN) app_back(); /* (Back may have left it already) */
+    if (app_screen() == SCR_LOGIN) { app_back(); whos_known(1); } /* (Back may have left it already) */
   } else snprintf(L.err, sizeof L.err, "%s", tr(err ? err : "Sign-in failed"));
 }
 static void submit(void) {
@@ -98,10 +99,10 @@ static void text(const char *utf8) {
   if (n + add < sizeof L.email) memcpy(f + n, utf8, add + 1);
 }
 static int key(int k) {
+  if (k == K_BACK && app_key_held() && !(L.editing && L.osk.open && *(L.zone ? L.pass : L.email))) return 1; /* (held, it only erases) */
   if (L.busy) return k != K_BACK;
   if (L.editing) {
     char *f = L.zone ? L.pass : L.email;
-    if (k == K_OK && app_key_held() && app_now() - L.at < 0.7) { L.at = app_now(); return 1; } /* the press that opened the field, still held */
     if (L.osk.open) {
       int r = osk_key(&L.osk, k, f, sizeof L.email);
       if (r == 2) { if (k == K_OK) next_field(); else stop_editing(); } /* (Done; Back in an empty field leaves it) */

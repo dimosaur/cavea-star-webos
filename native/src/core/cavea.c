@@ -56,8 +56,12 @@ void cavea_init(void) {
 }
 int cavea_signed_in(void) { return jar[0] != 0; }
 const char *cavea_user_name(void) { return userName; }
+/* what is begun, from Continue Watching and what was played since: a film's page comes without its progress (a
+   series' episodes have theirs) */
+static struct { char episode[40], history[40]; double at; float progress; } begun[64]; static int nbegun;
+static unsigned profSerial, account; static int nprofs; static char userEmail[128];
 static void forget(void) {
-  jar[0] = profileId[0] = userName[0] = 0;
+  jar[0] = profileId[0] = userName[0] = userEmail[0] = 0; nbegun = nprofs = 0; profSerial++; account++;
   store_remove("session"); store_remove("profileId");
 }
 void cavea_logout(void) {
@@ -153,14 +157,14 @@ void cavea_login(const char *email, const char *password, CvDone cb, void *ud) {
 }
 
 static void user_done(int st, const unsigned char *body, size_t len, void *ud);
-typedef struct { CvDone cb; void *ud; } Pending;
+typedef struct { CvDone cb; void *ud; unsigned who; } Pending;
 
 void cavea_pump(void) {
   if (!loginMu) return;
   SDL_LockMutex(loginMu); Login *l = loginDone; loginDone = NULL; SDL_UnlockMutex(loginMu);
   if (!l) return;
   if (l->jar[0] && l->status == 200) {
-    snprintf(jar, sizeof jar, "%s", l->jar); store_set("session", jar); store_flush();
+    snprintf(jar, sizeof jar, "%s", l->jar); store_set("session", jar); store_flush(); account++;
     cavea_fetch_user(l->cb, l->ud); /* the profile next, then the caller hears */
   } else if (l->cb) l->cb(0, l->err, l->ud);
   if (l->json) { wipe(l->json, l->jsonCap); free(l->json); } /* (the password) */
@@ -168,9 +172,10 @@ void cavea_pump(void) {
 }
 
 /* ---- the profile ---- */
-static CvProfile profs[CV_MAX_PROFILES]; static int nprofs; static unsigned profSerial;
+static CvProfile profs[CV_MAX_PROFILES];
+const char *cavea_user_email(void) { return cavea_signed_in() ? userEmail : ""; }
 static void use_profile(const char *id) {
-  if (strcmp(profileId, id)) profSerial++;
+  if (strcmp(profileId, id)) { profSerial++; nbegun = 0; }
   snprintf(profileId, sizeof profileId, "%s", id); store_set("profileId", profileId);
   userName[0] = 0;
   for (int i = 0; i < nprofs; i++) if (!strcmp(profs[i].id, profileId)) snprintf(userName, sizeof userName, "%s", profs[i].name);
@@ -180,25 +185,30 @@ static void chosen_done(int st, const unsigned char *body, size_t len, void *ud)
   (void)body; (void)len;
   Choose *c = ud;
   int ok = st >= 200 && st < 300;
-  if (ok) use_profile(c->id);
+  if (c->p.who != account) ok = 0; else if (ok) use_profile(c->id);
   fprintf(stderr, "[cavea] profile chosen: HTTP %d\n", st);
-  if (c->p.cb) c->p.cb(ok, ok ? NULL : st == 0 ? "No connection to cavea.plus" : "cavea.plus did not take the profile", c->p.ud);
+  if (c->p.cb) c->p.cb(ok, ok ? NULL : c->p.who != account ? "Signed out" : st == 0 ? "No connection to cavea.plus" : "cavea.plus did not take the profile", c->p.ud);
   free(c);
 }
 /* the profile in use for this session, as the website's profile page does: the answer's calls (progress, Continue
    Watching) are that profile's */
 static void choose(const char *id, CvDone cb, void *ud) {
-  Choose *c = calloc(1, sizeof *c); c->p.cb = cb; c->p.ud = ud; snprintf(c->id, sizeof c->id, "%s", id);
+  Choose *c = calloc(1, sizeof *c); c->p.cb = cb; c->p.ud = ud; c->p.who = account; snprintf(c->id, sizeof c->id, "%s", id);
   char url[160], h[4500]; snprintf(url, sizeof url, CAVEA_API "/profiles/%s/chosen", id);
   api_headers(h, sizeof h);
   size_t hl = strlen(h); snprintf(h + hl, sizeof h - hl, "\nContent-Type: application/json");
   net_send("PUT", url, h, "{}", 2, 20000, chosen_done, c);
 }
+void cavea_avatar_url(const char *a, char *out, size_t cap) {
+  out[0] = 0;
+  if (!strncmp(a, "avatar", 6) && !a[strspn(a, "avtr-0123456789")]) snprintf(out, cap, CAVEA_SITE "/assets/images/avatars/%s.svg", a);
+  else if (*a) cavea_image_url(a, out, cap);
+}
 static void user_done(int st, const unsigned char *body, size_t len, void *ud) {
   Pending *p = ud;
   cJSON *j = st == 200 ? net_json(body) : NULL;
   const cJSON *d = data_of(j), *user = js_obj(d, "user");
-  int ok = user && *js_str(user, "id", "");
+  int mine = p->who == account, ok = mine && user && *js_str(user, "id", ""); /* (not signed out since) */
   const char *err = NULL;
   if (ok) {
     const char *pid = js_str(d, "chosenProfileId", "");
@@ -208,8 +218,10 @@ static void user_done(int st, const unsigned char *body, size_t len, void *ud) {
       if (nprofs == CV_MAX_PROFILES) break;
       snprintf(profs[nprofs].id, sizeof profs[nprofs].id, "%s", js_str(e, "id", ""));
       snprintf(profs[nprofs].name, sizeof profs[nprofs].name, "%s", js_str(e, "name", ""));
+      cavea_avatar_url(js_str(e, "avatar", ""), profs[nprofs].avatar, sizeof profs[nprofs].avatar);
       if (profs[nprofs].id[0]) nprofs++;
     }
+    snprintf(userEmail, sizeof userEmail, "%s", js_str(user, "email", ""));
     use_profile(pid);
     if (!userName[0]) snprintf(userName, sizeof userName, "%s", js_str(user, "firstName", js_str(user, "name", "")));
     fprintf(stderr, "[cavea] signed in, %d profiles, one %s\n", nprofs, profileId[0] ? "chosen" : "not chosen");
@@ -217,23 +229,114 @@ static void user_done(int st, const unsigned char *body, size_t len, void *ud) {
       choose(profs[0].id, p->cb, p->ud);
       net_json_free(j); free(p); return;
     }
-  } else if (st == 401) { forget(); err = "signed out"; }
+  } else if (!mine || st == 401) { if (mine) forget(); err = "Signed out"; }
   else err = st == 0 ? "No connection to cavea.plus" : "cavea.plus did not tell who is signed in";
   if (p->cb) p->cb(ok, err, p->ud);
   net_json_free(j); free(p);
 }
 const CvProfile *cavea_profiles(int *n) { *n = cavea_signed_in() ? nprofs : 0; return profs; }
 const char *cavea_profile_id(void) { return profileId; }
+void cavea_need_user(void) { if (cavea_signed_in() && !nprofs) cavea_fetch_user(NULL, NULL); }
 unsigned cavea_profile_serial(void) { return profSerial; }
+unsigned cavea_account_serial(void) { return account; }
 void cavea_choose_profile(const char *id, CvDone cb, void *ud) { choose(id, cb, ud); }
-void cavea_fetch_user(CvDone cb, void *ud) {
+static void added(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)body; (void)len;
+  Pending *p = ud;
+  fprintf(stderr, "[cavea] profile added: HTTP %d\n", st);
+  if (st >= 200 && st < 300) cavea_fetch_user(p->cb, p->ud); /* the list with it, then the caller hears */
+  else if (p->cb) p->cb(0, st == 0 ? "No connection to cavea.plus" : "cavea.plus did not add the profile", p->ud);
+  free(p);
+}
+void cavea_add_profile(const char *name, int avatar, CvDone cb, void *ud) {
   Pending *p = calloc(1, sizeof *p); p->cb = cb; p->ud = ud;
+  char av[16], h[4500]; snprintf(av, sizeof av, "avatar-%d", avatar);
+  cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "name", name); cJSON_AddFalseToObject(o, "forKids"); /* (it filters nothing there: not offered) */ cJSON_AddStringToObject(o, "avatar", av);
+  char *b = cJSON_PrintUnformatted(o); cJSON_Delete(o);
+  api_headers(h, sizeof h);
+  size_t hl = strlen(h); snprintf(h + hl, sizeof h - hl, "\nContent-Type: application/json");
+  net_send("POST", CAVEA_API "/profiles", h, b, strlen(b), 20000, added, p);
+  free(b);
+}
+void cavea_fetch_user(CvDone cb, void *ud) {
+  Pending *p = calloc(1, sizeof *p); p->cb = cb; p->ud = ud; p->who = account;
   char h[4500]; api_headers(h, sizeof h);
   size_t hl = strlen(h); snprintf(h + hl, sizeof h - hl, "\nContent-Type: application/json");
   net_send("POST", CAVEA_API "/auth/fetch", h, "{}", 2, 20000, user_done, p);
 }
 
+typedef struct { void (*cb)(const CvPlan *, void *); void *ud; } PlanReq;
+static void plan_done(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  PlanReq *r = ud; cJSON *j = st == 200 ? net_json(body) : NULL; const cJSON *p = js_obj(data_of(j), "plan"); CvPlan o = { 0 };
+  if (p) {
+    snprintf(o.name, sizeof o.name, "%s", js_str(p, "name", "")); snprintf(o.quality, sizeof o.quality, "%s", js_str(p, "qualityLimit", ""));
+    o.devices = (int)js_num(p, "deviceLimit", 0); o.profiles = (int)js_num(p, "profileLimit", 0); o.adFree = cJSON_IsTrue(cJSON_GetObjectItem(p, "adFree"));
+  } else fprintf(stderr, "[cavea] plan: HTTP %d\n", st);
+  r->cb(p ? &o : NULL, r->ud);
+  net_json_free(j); free(r);
+}
+void cavea_plan(void (*cb)(const CvPlan *, void *), void *ud) {
+  PlanReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud;
+  char url[160], h[4500]; snprintf(url, sizeof url, CAVEA_API "/subscriptions/subscription/plan?lang=%s", lang());
+  api_headers(h, sizeof h); net_get_hdr(url, h, plan_done, r);
+}
+typedef struct { void (*cb)(CvSession *, int, void *); void *ud; } SessReq;
+static int sess_cmp(const void *a, const void *b) {
+  const CvSession *x = a, *y = b;
+  return x->current != y->current ? y->current - x->current : (y->last > x->last) - (y->last < x->last);
+}
+static void sess_done(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  SessReq *r = ud; cJSON *j = st == 200 ? net_json(body) : NULL; const cJSON *a = js_arr(data_of(j), "userSessions"), *e;
+  int n = 0; CvSession *v = a ? calloc(cJSON_GetArraySize(a) + 1, sizeof *v) : NULL;
+  if (v) cJSON_ArrayForEach(e, a) {
+    CvSession *s = &v[n]; struct tm t = { 0 };
+    snprintf(s->id, sizeof s->id, "%s", js_str(e, "id", "")); if (!s->id[0]) continue;
+    snprintf(s->agent, sizeof s->agent, "%s", js_str(e, "agent", "")); snprintf(s->profile, sizeof s->profile, "%s", js_str(e, "profileName", ""));
+    if (sscanf(js_str(e, "lastLogin", ""), "%d-%d-%dT%d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) == 6) { t.tm_year -= 1900; t.tm_mon--; s->last = (long long)timegm(&t); }
+    s->current = cJSON_IsTrue(cJSON_GetObjectItem(e, "current")); n++;
+  } else fprintf(stderr, "[cavea] sessions: HTTP %d\n", st);
+  if (v) qsort(v, (size_t)n, sizeof *v, sess_cmp);
+  r->cb(v, n, r->ud);
+  net_json_free(j); free(r);
+}
+void cavea_sessions(void (*cb)(CvSession *, int, void *), void *ud) {
+  SessReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud;
+  char h[4500]; api_headers(h, sizeof h); net_get_hdr(CAVEA_API "/auth/sessions", h, sess_done, r);
+}
+static void sess_ended(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)body; (void)len;
+  Pending *p = ud; int ok = st >= 200 && st < 300;
+  fprintf(stderr, "[cavea] session ended: HTTP %d\n", st);
+  if (p->cb) p->cb(ok, ok ? NULL : st == 0 ? "No connection to cavea.plus" : "cavea.plus did not sign it out", p->ud);
+  free(p);
+}
+void cavea_session_end(const char *id, CvDone cb, void *ud) {
+  Pending *p = calloc(1, sizeof *p); p->cb = cb; p->ud = ud;
+  cJSON *o = cJSON_CreateObject(); if (id) cJSON_AddStringToObject(o, "id", id);
+  char *b = cJSON_PrintUnformatted(o), h[4500]; cJSON_Delete(o);
+  api_headers(h, sizeof h);
+  size_t hl = strlen(h); snprintf(h + hl, sizeof h - hl, "\nContent-Type: application/json");
+  net_send("POST", id ? CAVEA_API "/auth/session-remove" : CAVEA_API "/auth/sessions/remove-others", h, b, strlen(b), 20000, sess_ended, p);
+  free(b);
+}
+
 /* ---- the catalog ---- */
+int cavea_fmt_length(char *b, size_t cap, int m) {
+  if (m < 60) return snprintf(b, cap, tr("%d min"), m);
+  return m % 60 ? snprintf(b, cap, tr("%d h %d min"), m / 60, m % 60) : snprintf(b, cap, tr("%d h"), m / 60);
+}
+static void one_line(char *s) { /* its paragraphs as one: it is shown on a few lines */
+  char *o = s; int gap = 0;
+  for (; *s; s++) {
+    if (*s == '\n' || *s == '\r' || *s == ' ') { gap = 1; continue; }
+    char c = *s;
+    if (gap) *o++ = ' '; /* (never past s: the gap was one letter at least) */
+    gap = 0; *o++ = c;
+  }
+  *o = 0;
+}
 static void fill_title(CvTitle *t, const cJSON *m) {
   memset(t, 0, sizeof *t);
   snprintf(t->id, sizeof t->id, "%s", js_str(m, "id", ""));
@@ -244,9 +347,13 @@ static void fill_title(CvTitle *t, const cJSON *m) {
   snprintf(t->type, sizeof t->type, "%s", js_str(m, "movieType", ""));
   snprintf(t->label, sizeof t->label, "%s", js_str(js_obj(m, "label"), "name", ""));
   snprintf(t->desc, sizeof t->desc, "%s", js_str(m, "description", ""));
+  one_line(t->desc);
   t->year = (int)js_num(m, "year", 0);
   snprintf(t->access, sizeof t->access, "%s", js_str(m, "type", ""));
   t->bought = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "bought"));
+  t->imdb = (float)js_numstr(m, "imdb", 0);
+  double secs = js_numstr(m, "duration", 0); /* (a title's is in seconds; its episodes' are in anything) */
+  t->minutes = secs >= 60 && secs < 10 * 3600 ? (int)(secs / 60 + 0.5) : 0;
 }
 
 static void fill_history(CvEpisode *x, const cJSON *h) {
@@ -256,27 +363,79 @@ static void fill_history(CvEpisode *x, const cJSON *h) {
   snprintf(x->updated, sizeof x->updated, "%s", js_str(h, "updatedAt", ""));
 }
 
-typedef struct { void (*cb)(CvHome *, void *); void *ud; } HomeReq;
+/* a row may hold pictures beside its titles (a person, a theme), each leading to another list: one that leads to a
+   single title becomes a card of that title */
+#define MAX_TARGETS 8
+typedef struct { void (*cb)(CvHome *, void *); void *ud; CvHome *h; char target[MAX_TARGETS][96]; int n, at; } HomeReq;
+static void home_next(HomeReq *r);
+static void target_done(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  HomeReq *r = ud;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  const cJSON *items = js_arr(data_of(j), "items");
+  if (cJSON_GetArraySize(items) == 1)
+    for (int i = 0; i < r->h->n; i++) for (int k = 0; k < r->h->rows[i].n; k++) {
+      CvTitle *t = &r->h->rows[i].items[k];
+      if (strcmp(t->target, r->target[r->at])) continue;
+      char poster[sizeof t->poster]; memcpy(poster, t->poster, sizeof poster);
+      fill_title(t, cJSON_GetArrayItem(items, 0));
+      memcpy(t->poster, poster, sizeof poster); t->card = 1; t->target[0] = 0;
+    }
+  if (st != 200) fprintf(stderr, "[cavea] card's list: HTTP %d\n", st);
+  net_json_free(j); r->at++; home_next(r);
+}
+static void home_next(HomeReq *r) {
+  if (r->at < r->n) {
+    char url[512], hd[4400], *es = curl_easy_escape(NULL, r->target[r->at], 0);
+    snprintf(url, sizeof url, CAVEA_API "/blocks/%s?lang=%s", es ? es : "", lang()); curl_free(es);
+    api_headers(hd, sizeof hd);
+    net_get_hdr(url, hd, target_done, r);
+    return;
+  }
+  CvHome *h = r->h; int rows = 0;
+  for (int i = 0; i < h->n; i++) { /* without the cards that lead to nothing the app can open */
+    CvRow *row = &h->rows[i]; int n = 0;
+    for (int k = 0; k < row->n; k++) if (!row->items[k].target[0]) { if (n != k) row->items[n] = row->items[k]; n++; }
+    row->n = n;
+    if (n) h->rows[rows++] = *row; else free(row->items);
+  }
+  h->n = rows;
+  r->cb(h, r->ud); free(r);
+}
 static void home_done(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
   HomeReq *r = ud;
   cJSON *j = st == 200 ? net_json(body) : NULL;
   const cJSON *items = js_arr(data_of(j), "items"), *b;
-  CvHome *h = NULL;
-  if (items) {
-    h = calloc(1, sizeof *h);
-    h->rows = calloc(cJSON_GetArraySize(items), sizeof *h->rows);
-    cJSON_ArrayForEach(b, items) {
-      const cJSON *movies = js_arr(b, "movies"), *m; int n = cJSON_GetArraySize(movies);
-      if (!n) continue;
-      CvRow *row = &h->rows[h->n++];
-      snprintf(row->title, sizeof row->title, "%s", js_str(b, "title", ""));
-      snprintf(row->slug, sizeof row->slug, "%s", js_str(b, "slug", ""));
-      row->items = calloc(n, sizeof *row->items);
-      cJSON_ArrayForEach(m, movies) fill_title(&row->items[row->n++], m);
+  if (!items) {
+    fprintf(stderr, "[cavea] home: HTTP %d\n", st);
+    r->cb(NULL, r->ud); net_json_free(j); free(r); return;
+  }
+  CvHome *h = r->h = calloc(1, sizeof *h);
+  h->rows = calloc(cJSON_GetArraySize(items) + 1, sizeof *h->rows);
+  cJSON_ArrayForEach(b, items) {
+    const cJSON *movies = js_arr(b, "movies"), *cards = js_arr(b, "blockItems"), *m;
+    CvRow *row = &h->rows[h->n++];
+    snprintf(row->title, sizeof row->title, "%s", js_str(b, "title", ""));
+    snprintf(row->slug, sizeof row->slug, "%s", js_str(b, "slug", ""));
+    row->items = calloc(cJSON_GetArraySize(movies) + cJSON_GetArraySize(cards) + 1, sizeof *row->items);
+    const cJSON *next = cards ? cards->child : NULL;
+    m = movies ? movies->child : NULL;
+    while (m || next) { /* both in the order of their places */
+      if (next && (!m || js_num(next, "position", 0) <= js_num(m, "position", 0))) {
+        const char *image = js_str(next, "image", ""), *to = js_str(next, "targetSlug", ""); int i = 0;
+        while (i < r->n && strcmp(r->target[i], to)) i++;
+        if (*image && *to && i < MAX_TARGETS && strlen(to) < sizeof r->target[0] && !strcmp(js_str(next, "type", ""), "block")) {
+          if (i == r->n) strcpy(r->target[r->n++], to);
+          CvTitle *t = &row->items[row->n++];
+          strcpy(t->target, to); cavea_image_url(image, t->poster, sizeof t->poster);
+        }
+        next = next->next;
+      } else { fill_title(&row->items[row->n++], m); m = m->next; }
     }
-  } else fprintf(stderr, "[cavea] home: HTTP %d\n", st);
-  r->cb(h, r->ud);
-  net_json_free(j); free(r);
+  }
+  net_json_free(j);
+  home_next(r);
 }
 void cavea_home(void (*cb)(CvHome *, void *), void *ud) {
   HomeReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud;
@@ -284,16 +443,23 @@ void cavea_home(void (*cb)(CvHome *, void *), void *ud) {
   api_headers(h, sizeof h);
   net_get_hdr(url, h, home_done, r);
 }
-typedef struct { void (*cb)(CvRow *, void *); void *ud; } ContReq;
+static void begun_set(const char *episode, const char *history, double at, float progress) {
+  int i = 0; while (i < nbegun && strcmp(begun[i].episode, episode)) i++;
+  if (i == nbegun) { if (nbegun == 64 || !*episode) return; nbegun++; snprintf(begun[i].episode, sizeof begun[i].episode, "%s", episode); begun[i].history[0] = 0; }
+  if (*history) snprintf(begun[i].history, sizeof begun[i].history, "%s", history);
+  begun[i].at = at; begun[i].progress = progress;
+}
+typedef struct { void (*cb)(CvRow *, void *); void *ud; unsigned who; } ContReq;
 static void cont_done(int st, const unsigned char *body, size_t len, void *ud) {
   ContReq *r = ud;
+  if (r->who != profSerial) { r->cb(NULL, r->ud); free(r); return; } /* (another profile's by now) */
   cJSON *j = st == 200 ? net_json(body) : NULL;
   const cJSON *list = cJSON_IsArray(j) ? j : data_of(j), *e;
   if (list && !cJSON_IsArray(list)) { const cJSON *a = js_arr(list, "rows"); list = a ? a : js_arr(list, "items"); }
   CvRow *row = NULL;
   if (list && cJSON_IsArray(list)) {
     row = calloc(1, sizeof *row);
-    row->cont = 1;
+    row->cont = 1; nbegun = 0;
     snprintf(row->title, sizeof row->title, "%s", tr("Continue watching"));
     row->items = calloc(cJSON_GetArraySize(list) + 1, sizeof *row->items);
     cJSON_ArrayForEach(e, list) {
@@ -304,13 +470,15 @@ static void cont_done(int st, const unsigned char *body, size_t len, void *ud) {
       snprintf(t->episodeId, sizeof t->episodeId, "%s", js_str(e, "currentEpisodeId", ""));
       t->progress = (float)js_numstr(js_obj(e, "watchHistory"), "progress", 0);
       snprintf(t->historyId, sizeof t->historyId, "%s", js_str(js_obj(e, "watchHistory"), "id", ""));
+      t->at = (float)js_numstr(js_obj(e, "watchHistory"), "currentTime", 0);
+      begun_set(js_str(js_obj(e, "watchHistory"), "episodeId", ""), t->historyId, t->at, t->progress);
     }
   } else fprintf(stderr, "[cavea] continue watching: HTTP %d\n", st);
   r->cb(row, r->ud);
   net_json_free(j); free(r);
 }
 void cavea_continue(void (*cb)(CvRow *, void *), void *ud) {
-  ContReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud;
+  ContReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud; r->who = profSerial;
   char url[256], h[4400]; snprintf(url, sizeof url, CAVEA_API "/progress/continue_watching?lang=%s", lang());
   api_headers(h, sizeof h);
   net_get_hdr(url, h, cont_done, r);
@@ -323,6 +491,7 @@ static void dropped(int st, const unsigned char *body, size_t len, void *ud) {
   free(p);
 }
 void cavea_drop_progress(const char *historyId, CvDone cb, void *ud) {
+  for (int i = 0; i < nbegun; i++) if (!strcmp(begun[i].history, historyId)) begun[i--] = begun[--nbegun];
   Pending *p = calloc(1, sizeof *p); p->cb = cb; p->ud = ud;
   char url[160], h[4400]; snprintf(url, sizeof url, CAVEA_API "/progress/%s", historyId);
   api_headers(h, sizeof h);
@@ -335,6 +504,107 @@ void cavea_home_free(CvHome *h) {
   for (int i = 0; i < h->n; i++) free(h->rows[i].items);
   free(h->rows); free(h);
 }
+
+/* ---- the Films and Series lists ---- */
+typedef struct { void (*cb)(CvTitle *, int, int, void *); void *ud; unsigned who; } ListReq;
+static void list_done(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  ListReq *r = ud;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  const cJSON *d = data_of(j), *items = js_arr(d, "items"), *m;
+  CvTitle *out = NULL; int n = 0;
+  if (items) {
+    out = calloc(cJSON_GetArraySize(items) + 1, sizeof *out);
+    cJSON_ArrayForEach(m, items) fill_title(&out[n++], m);
+  } else fprintf(stderr, "[cavea] list: HTTP %d\n", st);
+  if (st == 401 && r->who == account) forget(); /* (the session ended: the page asks to sign in) */
+  r->cb(out, n, (int)js_num(d, "count", n), r->ud);
+  net_json_free(j); free(r);
+}
+/* the website's own search: in either language's words, the best first */
+void cavea_search(const char *words, void (*cb)(CvTitle *, int, int, void *), void *ud) {
+  ListReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud; r->who = account;
+  cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "q", words); cJSON_AddStringToObject(o, "lang", lang());
+  char *body = cJSON_PrintUnformatted(o), h[4500]; cJSON_Delete(o);
+  api_headers(h, sizeof h);
+  size_t hl = strlen(h); snprintf(h + hl, sizeof h - hl, "\nContent-Type: application/json");
+  net_send("POST", CAVEA_API "/search/movies", h, body, strlen(body), 20000, list_done, r);
+  free(body);
+}
+static void list_get(const CvQuery *q, NetCb cb, void *ud) {
+  char url[512], h[4500];
+  int n = snprintf(url, sizeof url, CAVEA_API "/movies/list?lang=%s&movieType=%s&order=%s&offset=%d&limit=%d", lang(), q->type, q->order, q->offset, q->limit);
+  const char *const K[] = { "genre", "country", "dub", "types" }, *const V[] = { q->genre, q->country, q->dub, q->access };
+  for (int i = 0; i < 4; i++) if (V[i] && *V[i] && n < (int)sizeof url) n += snprintf(url + n, sizeof url - n, "&%s=%s", K[i], V[i]);
+  if (q->scored && n < (int)sizeof url) snprintf(url + n, sizeof url - n, "&imdb=0,10"); /* (a range leaves out the ones without a score) */
+  api_headers(h, sizeof h);
+  net_get_hdr(url, h, cb, ud);
+}
+void cavea_list(const CvQuery *q, void (*cb)(CvTitle *, int, int, void *), void *ud) {
+  ListReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud; r->who = account;
+  list_get(q, list_done, r);
+}
+
+/* cavea.plus's genres, countries and languages are those of the whole catalog: the list is read through once, for what
+   its titles have */
+typedef struct { char type[16]; CvOptions *o; int step, seen; void (*cb)(CvOptions *, void *); void *ud; } OptReq;
+static void opt_next(OptReq *r);
+static int opt_cmp(const void *a, const void *b) { return strcmp(((const CvOption *)a)->name, ((const CvOption *)b)->name); }
+static void opt_mark(CvOption *o, int n, const char *id) { for (int i = 0; i < n; i++) if (!strcmp(o[i].id, id)) o[i].used = 1; }
+static int opt_keep(CvOption *o, int n) { int k = 0; for (int i = 0; i < n; i++) if (o[i].used) o[k++] = o[i]; return k; }
+static void opt_finish(OptReq *r, int whole) {
+  CvOptions *o = r->o;
+  if (!o->ngenres || !o->ncountries || !o->ndubs) { cavea_options_free(o); r->cb(NULL, r->ud); free(r); return; }
+  if (whole) { o->ngenres = opt_keep(o->genres, o->ngenres); o->ncountries = opt_keep(o->countries, o->ncountries); o->ndubs = opt_keep(o->dubs, o->ndubs); }
+  else o->free = o->subscription = o->buy = 1; /* not read to its end: everything is offered */
+  r->cb(o, r->ud); free(r);
+}
+static void opt_names(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  OptReq *r = ud; CvOptions *o = r->o;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  const cJSON *a = cJSON_IsArray(j) ? j : js_arr(j, "data"), *e;
+  CvOption *v = calloc(cJSON_GetArraySize(a) + 1, sizeof *v); int n = 0;
+  if (a) cJSON_ArrayForEach(e, a) {
+    snprintf(v[n].id, sizeof v[n].id, "%s", js_str(e, r->step == 2 ? "slug" : "id", ""));
+    snprintf(v[n].name, sizeof v[n].name, "%s", js_str(e, "name", ""));
+    if (v[n].id[0] && v[n].name[0]) n++;
+  } else fprintf(stderr, "[cavea] filter %d: HTTP %d\n", r->step, st);
+  if (r->step == 0) { qsort(v, n, sizeof *v, opt_cmp); o->genres = v; o->ngenres = n; }
+  else if (r->step == 1) { qsort(v, n, sizeof *v, opt_cmp); o->countries = v; o->ncountries = n; }
+  else { o->dubs = v; o->ndubs = n; } /* (its order: Georgian first) */
+  net_json_free(j); r->step++; opt_next(r);
+}
+static void opt_titles(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  OptReq *r = ud; CvOptions *o = r->o;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  const cJSON *d = data_of(j), *items = js_arr(d, "items"), *m, *e; int n = 0, total = (int)js_num(d, "count", 0);
+  if (items) cJSON_ArrayForEach(m, items) {
+    n++;
+    cJSON_ArrayForEach(e, js_arr(m, "genres")) opt_mark(o->genres, o->ngenres, js_str(e, "id", ""));
+    opt_mark(o->countries, o->ncountries, js_str(js_obj(m, "country"), "id", ""));
+    cJSON_ArrayForEach(e, js_arr(m, "languages")) if (cJSON_IsString(e)) opt_mark(o->dubs, o->ndubs, e->valuestring);
+    const char *t = js_str(m, "type", "");
+    if (!strcmp(t, "AVOD")) o->free = 1; else if (!strcmp(t, "SVOD")) o->subscription = 1; else if (!strcmp(t, "EST")) o->buy = 1;
+  }
+  net_json_free(j);
+  r->seen += n;
+  if (!n) opt_finish(r, 0); else if (r->seen >= total) opt_finish(r, 1); else opt_next(r);
+}
+static void opt_next(OptReq *r) {
+  static const char *const PATH[] = { "genres", "countries", "movie-languages/languages" };
+  if (r->step > 2) { CvQuery q = { .type = r->type, .order = "newest", .offset = r->seen, .limit = 100 }; list_get(&q, opt_titles, r); return; }
+  char url[160], h[4500]; snprintf(url, sizeof url, CAVEA_API "/%s?lang=%s", PATH[r->step], lang());
+  api_headers(h, sizeof h);
+  net_get_hdr(url, h, opt_names, r);
+}
+void cavea_options(const char *type, void (*cb)(CvOptions *, void *), void *ud) {
+  OptReq *r = calloc(1, sizeof *r); r->o = calloc(1, sizeof *r->o); r->cb = cb; r->ud = ud;
+  snprintf(r->type, sizeof r->type, "%s", type);
+  opt_next(r);
+}
+void cavea_options_free(CvOptions *o) { if (o) { free(o->genres); free(o->countries); free(o->dubs); free(o); } }
 
 typedef struct { void (*cb)(CvDetail *, void *); void *ud; } TitleReq;
 static int ep_cmp(const void *a, const void *b) {
@@ -361,14 +631,15 @@ static void title_done(int st, const unsigned char *body, size_t len, void *ud) 
       snprintf(x->description, sizeof x->description, "%s", js_str(e, "description", ""));
       cavea_image_url(js_str(e, "thumbnail", ""), x->thumb, sizeof x->thumb);
       x->season = (int)js_num(e, "seasonNumber", 0); x->episode = (int)js_num(e, "episodeNumber", 0);
-      x->duration = js_numstr(e, "duration", 0);
       x->creditsStart = js_numstr(e, "creditsStart", 0);
       x->soon = !strcmp(js_str(e, "status", ""), "CS");
       fill_history(x, js_obj(e, "watchHistory"));
     }
+    if (d->neps == 1 && !d->eps[0].updated[0]) for (int i = 0; i < nbegun; i++) if (!strcmp(begun[i].episode, d->eps[0].id)) { d->eps[0].at = begun[i].at; d->eps[0].progress = begun[i].progress; }
     qsort(d->eps, d->neps, sizeof *d->eps, ep_cmp);
     size_t mn = 0;
     if (d->t.year) mn += snprintf(d->meta + mn, sizeof d->meta - mn, "%d", d->t.year);
+    if (d->t.minutes && mn < sizeof d->meta) { mn += snprintf(d->meta + mn, sizeof d->meta - mn, "%s", mn ? " · " : ""); if (mn < sizeof d->meta) mn += cavea_fmt_length(d->meta + mn, sizeof d->meta - mn, d->t.minutes); }
     if (d->neps > 1 && mn < sizeof d->meta) mn += snprintf(d->meta + mn, sizeof d->meta - mn, "%s", mn ? " · " : "");
     if (d->neps > 1 && mn < sizeof d->meta) mn += snprintf(d->meta + mn, sizeof d->meta - mn, tr("%d episodes"), d->neps);
     const char *mpaa = js_str(m, "mpaaRating", "");
@@ -388,7 +659,7 @@ void cavea_title(const char *slug, void (*cb)(CvDetail *, void *), void *ud) {
 void cavea_detail_free(CvDetail *d) { if (d) { free(d->eps); free(d); } }
 
 /* ---- playback ---- */
-typedef struct { void (*cb)(const VidSource *, const CvWatch *, const char *, void *); void *ud; } StreamReq;
+typedef struct { void (*cb)(const VidSource *, const CvWatch *, const char *, void *); void *ud; unsigned who; } StreamReq;
 static char srcManifest[256], srcLicense[256], srcHeaders[16384]; /* (the jar, URL-escaped, can triple) */
 static void add_hdr(size_t *n, const char *k, const char *v) {
   char *e = curl_easy_escape(NULL, v, 0);
@@ -412,7 +683,7 @@ static void stream_done(int st, const unsigned char *body, size_t len, void *ud)
     if (wv && hd) break;
   }
   const char *err = NULL;
-  if (st == 401) forget(); /* (the session ended: the caller asks to sign in) */
+  if (st == 401 && r->who == account) forget(); /* (the session ended: the caller asks to sign in) */
   if (!pick) err = st == 401 || st == 403 ? "Sign in to watch" : st == 402 ? "This needs a Cavea subscription"
                  : st == 200 ? "No stream this TV can play" : st == 0 ? "No connection to cavea.plus" : "The episode could not be opened";
   if (pick) {
@@ -445,7 +716,7 @@ static void stream_done(int st, const unsigned char *body, size_t len, void *ud)
   net_json_free(j); free(r);
 }
 void cavea_episode_stream(const char *episodeId, void (*cb)(const VidSource *, const CvWatch *, const char *, void *), void *ud) {
-  StreamReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud;
+  StreamReq *r = calloc(1, sizeof *r); r->cb = cb; r->ud = ud; r->who = account;
   char url[512], h[4400];
   snprintf(url, sizeof url, CAVEA_API "/episodes/%s?lang=%s&profileId=%s", episodeId, lang(), profileId);
   api_headers(h, sizeof h);
@@ -461,6 +732,8 @@ double cavea_resume_at(double at, double progress, double creditsStart) {
   return at;
 }
 int cavea_finished(const CvEpisode *e) { return e->at > 0 && cavea_resume_at(e->at, e->progress, e->creditsStart) == 0; }
+/* (the length from how far it got: the one cavea.plus sends is in no fixed unit) */
+double cavea_left(const CvEpisode *e) { return e->at > 0 && e->progress > 0.001f && e->progress < 1 ? e->at / e->progress - e->at : 0; }
 int cavea_resume_episode(const CvEpisode *eps, int n) {
   int last = -1;
   for (int i = 0; i < n; i++)
@@ -481,6 +754,7 @@ void cavea_progress(const CvWatch *w, double at, double dur, const char *const *
   double cap = dur - 5, t = at < cap ? at : cap; /* (the website never stores the last 5 s) */
   double progress = t > 0 ? t / dur : w->progress;
   if (t <= 0) t = w->at;
+  begun_set(w->episodeId, "", t, (float)progress);
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "watchSessionId", w->session);
   cJSON *a = cJSON_AddArrayToObject(o, "playedSegments");

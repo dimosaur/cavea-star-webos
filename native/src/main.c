@@ -54,6 +54,7 @@ static void script_step(unsigned frame) {
     if (sscanf(c + 1, "move %f %f", &px, &py) == 2) { app_pointer_move(px, py); continue; }
     if (sscanf(c + 1, "click %f %f", &px, &py) == 2) { app_pointer_button(1, px, py); app_pointer_button(0, px, py); continue; }
     if (sscanf(c + 1, "wheel %f", &py) == 1) { app_pointer_wheel(0, py); continue; }
+    if (!strcmp(c + 1, "hold") || !strcmp(c + 1, "release")) { app_key(K_OK, c[1] == 'h', 0); continue; } /* OK held down, let go */
     int k = script_key(c + 1);
     if (k) { app_key(k, 1, 0); app_key(k, 0, 0); }
   }
@@ -80,6 +81,7 @@ int main(int argc, char **argv) {
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
   store_init(plat_data_dir());
   plat_log(!strcmp(store_get("debugLog", "false"), "true"));
+  accent_apply();
   cache_prune_start(40);
 
   int w, h; Uint32 flags; plat_window_size(&w, &h, &flags);

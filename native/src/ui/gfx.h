@@ -42,7 +42,10 @@ void gfx_ring(float x, float y, float w, float h, float radius, float thickness,
 void gfx_ring_out(float x, float y, float w, float h, float radius, float thickness, uint32_t color); /* outline outside the rect */
 void gfx_shadow(float x, float y, float w, float h, float radius, float blur, uint32_t color);
 void gfx_glare(float x, float y, float w, float h, float radius, float pos, uint32_t color); /* a soft slanted band of light across a rounded box; pos 0..1 from its left edge to its right */
+void gfx_glare_at(float x, float y, float w, float h, float radius, float pos, uint32_t color, float at); /* its glint `at` further along the top */
 void gfx_circle(float cx, float cy, float r, uint32_t color);
+
+int  gfx_live_shapes(int on); /* 1: rounded shapes worked out in the shader (sizes that change every frame); returns what it was */
 
 /* textures */
 GLuint gfx_tex_create(const unsigned char *px, int w, int h, int channels); /* channels 1 (alpha) or 4 */
@@ -50,6 +53,12 @@ void   gfx_tex_recycle(GLuint t); /* a picture's texture let go: kept a moment f
 void   gfx_tex_free(GLuint tex);
 void   gfx_tex_fade_in(GLuint tex); /* a picture that just arrived fades in over 0.2 s wherever it is drawn */
 void gfx_image(GLuint tex, float x, float y, float w, float h, uint32_t tint, float u0, float v0, float u1, float v1);
+/* a target's picture in a rounded box (its corners worked out in the shader) */
+void gfx_image_round(GLuint tex, float x, float y, float w, float h, float radius, uint32_t tint, float u0, float v0, float u1, float v1);
+/* liquid glass: a rounded box showing `tex` (a soft picture of what is behind it, uv of the box's part of it) bent at
+   the edges by `pull` units, and by a spot of light at (su, sv) of the box, sk strong */
+int  gfx_has_liquid(void);
+void gfx_liquid(GLuint tex, float x, float y, float w, float h, float radius, float pull, float alpha, float su, float sv, float sk, float u0, float v0, float u1, float v1);
 /* an alpha texture (text) coloured */
 void gfx_alpha_tex_uv(GLuint tex, float x, float y, float w, float h, uint32_t color, float u0, float v0, float u1, float v1);
 void gfx_tex_update(GLuint tex, const unsigned char *px, int x, int y, int w, int h, int channels); /* replaces a part of a texture */
@@ -59,6 +68,10 @@ void gfx_tex_update(GLuint tex, const unsigned char *px, int x, int y, int w, in
 typedef struct { GLuint tex, fbo; int w, h; } GfxTarget;
 int  gfx_target_create(GfxTarget *t, int w, int h);   /* 0 when the driver cannot draw into textures */
 void gfx_target_free(GfxTarget *t);
+/* what is drawn between the two goes into it, the layout over its whole; between frames only (in a tick), one at a time */
+void gfx_target_begin(GfxTarget *t, uint32_t clear);
+void gfx_target_end(void);
+void gfx_blur_pass(GfxTarget *dst, const GfxTarget *src, int vertical); /* src, softened one way, into dst */
 unsigned gfx_frame(void);                             /* frames begun so far */
 void gfx_set_screen_fbo(GLuint fbo);                  /* frames go to this framebuffer instead of the window (0 = the window) */
 

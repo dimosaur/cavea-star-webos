@@ -24,6 +24,7 @@ int  text_line_height(int px);
 
 /* Measures without drawing (shapes; cached too) */
 float text_width(const char *utf8, int px, int weight, float tracking);
+unsigned text_missed(void); /* counts the lines asked for and not drawn yet (still with the text thread) */
 
 /* Draws a single line at (x, y = top of the line box). Returns the drawn width. */
 float text_draw(const char *utf8, float x, float y, int px, int weight, uint32_t color, float tracking, float maxW, int align);

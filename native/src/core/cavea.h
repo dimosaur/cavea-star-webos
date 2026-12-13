@@ -15,10 +15,15 @@ typedef struct {
   char desc[1024]; /* (Georgian: 3 bytes a letter) */
   int year;
   float progress;     /* Continue Watching: 0..1 of the episode watched */
+  float at;           /* and how far into it, in seconds */
   char episodeId[40]; /* Continue Watching: the episode to go on with */
   char historyId[40]; /* Continue Watching: its progress entry (cavea_drop_progress) */
   char access[8];     /* "AVOD" free, "SVOD" with a subscription, "EST" bought one by one */
   int bought;         /* EST: the account has it */
+  float imdb;         /* 0 none */
+  int minutes;        /* a film's length, 0 unknown (a series has none) */
+  char target[96];    /* a row's picture card: the list it leads to, "" once it has that list's title */
+  int card;           /* such a card: the poster is its own picture */
 } CvTitle;
 typedef struct { char title[128], slug[96]; CvTitle *items; int n; int cont /* Continue Watching */; } CvRow;
 typedef struct { CvRow *rows; int n; } CvHome;
@@ -26,7 +31,6 @@ typedef struct { CvRow *rows; int n; } CvHome;
 typedef struct {
   char id[40], name[128], thumb[256], description[512];
   int season, episode;
-  double duration;     /* seconds, 0 unknown */
   double creditsStart; /* seconds, 0 unknown */
   int soon;            /* not out yet ("CS") */
   /* the profile's history with it (signed in): where it was left, 0..1 of it, when (ISO 8601, "" never) */
@@ -44,16 +48,30 @@ void cavea_pump(void); /* per frame */
 /* ---- the session ---- */
 int cavea_signed_in(void);
 const char *cavea_user_name(void); /* the profile's name, "" before it is known */
+const char *cavea_user_email(void); /* the account's, "" before it is known */
 #define CV_MAX_PROFILES 8
-typedef struct { char id[48], name[64]; } CvProfile;
+typedef struct { char id[48], name[64], avatar[128] /* its picture's address, "" none */; } CvProfile;
 const CvProfile *cavea_profiles(int *n); /* the account's profiles (known once the user is fetched) */
 const char *cavea_profile_id(void);      /* the one in use, "" none */
-unsigned cavea_profile_serial(void);     /* changes with the profile in use */
+unsigned cavea_profile_serial(void);     /* changes with the profile in use, and signed out */
+unsigned cavea_account_serial(void);     /* changes when an account is signed in or out */
 typedef void (*CvDone)(int ok, const char *err, void *ud);
 void cavea_login(const char *email, const char *password, CvDone cb, void *ud);
-void cavea_fetch_user(CvDone cb, void *ud); /* the profile in use; ok 0 + err "signed out" when the session is gone */
+void cavea_need_user(void); /* asked again when it is not known (no connection at the start) */
+void cavea_fetch_user(CvDone cb, void *ud); /* the profile in use; ok 0 + err "Signed out" when the session is gone */
 void cavea_logout(void);
 void cavea_choose_profile(const char *id, CvDone cb, void *ud); /* the profile in use from now on */
+#define CV_PROFILES_ALLOWED 5 /* the website offers no more */
+#define CV_AVATARS 5          /* its own pictures, "avatar-1" to "avatar-5" */
+void cavea_avatar_url(const char *avatar, char *out, size_t cap); /* a profile's "avatar": one of those, or a picture's address */
+void cavea_add_profile(const char *name, int avatar /* 1.. */, CvDone cb, void *ud); /* then cavea_profiles has it */
+
+typedef struct { char name[64], quality[24]; int devices, profiles /* 0: no limit */, adFree; } CvPlan;
+void cavea_plan(void (*cb)(const CvPlan *p, void *ud), void *ud); /* what the account is subscribed to; NULL on failure */
+/* where the account is signed in, this device first, then the latest */
+typedef struct { char id[64], agent[256], profile[64]; long long last; /* seconds since 1970, 0 unknown */ int current; } CvSession;
+void cavea_sessions(void (*cb)(CvSession *s, int n, void *ud), void *ud); /* NULL on failure; the callee owns them */
+void cavea_session_end(const char *id, CvDone cb, void *ud); /* signs that one out; NULL: all but this device */
 
 /* ---- the catalog ---- */
 void cavea_home(void (*cb)(CvHome *home, void *ud), void *ud); /* NULL on failure; the callee owns the result */
@@ -63,6 +81,22 @@ void cavea_drop_progress(const char *historyId, CvDone cb, void *ud); /* off Con
 void cavea_row_free(CvRow *r);
 void cavea_title(const char *slug, void (*cb)(CvDetail *d, void *ud), void *ud);
 void cavea_detail_free(CvDetail *d);
+/* the Films and Series lists: filtered and sorted by cavea.plus ("" = any) */
+typedef struct {
+  const char *type;    /* "movie", "series" */
+  const char *genre, *country, *dub, *access;
+  const char *order;   /* "newest", "date", "rating", "imdb" */
+  int scored;          /* only the titles with an IMDb score */
+  int offset, limit;   /* (it gives 100 at most) */
+} CvQuery;
+void cavea_list(const CvQuery *q, void (*cb)(CvTitle *items, int n, int total, void *ud), void *ud); /* NULL on failure; the callee owns the items */
+/* the titles these words find (signed in only); items NULL on failure; the callee owns them */
+void cavea_search(const char *words, void (*cb)(CvTitle *items, int n, int total, void *ud), void *ud);
+typedef struct { char id[40], name[64]; int used; } CvOption;
+typedef struct { CvOption *genres, *countries, *dubs; int ngenres, ncountries, ndubs, free, subscription, buy; } CvOptions;
+/* what a list can be filtered by, only what some title of it has */
+void cavea_options(const char *type, void (*cb)(CvOptions *o, void *ud), void *ud); /* the callee owns the result */
+void cavea_options_free(CvOptions *o);
 void cavea_image_url(const char *path, char *out, size_t cap); /* "/static/..." -> a full address */
 
 /* ---- playback ---- */
@@ -77,6 +111,8 @@ void cavea_episode_stream(const char *episodeId, void (*cb)(const VidSource *src
 /* where a watch starts again, as the website decides: from the start once finished or in the credits */
 double cavea_resume_at(double at, double progress, double creditsStart);
 int cavea_finished(const CvEpisode *e);
+int cavea_fmt_length(char *b, size_t cap, int minutes); /* "1 h 16 min"; as snprintf */
+double cavea_left(const CvEpisode *e); /* seconds left of one begun, 0 unknown */
 /* the index in eps to go on with: the episode watched last, or once finished the next one out */
 int cavea_resume_episode(const CvEpisode *eps, int n);
 /* tells Cavea how far the watch got: at seconds of dur, the played spans "start end"; now: block until sent

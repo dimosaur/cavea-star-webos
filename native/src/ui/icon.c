@@ -77,6 +77,21 @@ static unsigned char *rasterise(Shape *sh, float vb, int px) {
   free(acc); free(xs); free(ws); return out;
 }
 
+static void shape_free(Shape *sh) { for (int i = 0; i < sh->n; i++) free(sh->polys[i].p); free(sh->polys); }
+unsigned char *icon_path_mask(const char *d, const float *m, int px, float *box) {
+  Shape sh = { 0 }; parse_path(d, &sh);
+  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+  for (int i = 0; i < sh.n; i++) for (int j = 0; j < sh.polys[i].n; j++) {
+    Pt *p = &sh.polys[i].p[j]; float x = p->x, y = p->y;
+    x0 = fminf(x0, x); y0 = fminf(y0, y); x1 = fmaxf(x1, x); y1 = fmaxf(y1, y);
+    p->x = m[0] * x + m[2] * y + m[4]; p->y = m[1] * x + m[3] * y + m[5];
+  }
+  if (box) { box[0] = x0; box[1] = y0; box[2] = x1 > x0 ? x1 - x0 : 1; box[3] = y1 > y0 ? y1 - y0 : 1; }
+  unsigned char *out = rasterise(&sh, (float)px, px);
+  shape_free(&sh);
+  return out;
+}
+
 /* an outlined icon (stroke-width in the SVG, round caps and joins): coverage from the distance to the path,
    one sample per pixel with a one-pixel soft edge */
 static unsigned char *rasterise_stroke(Shape *sh, float vb, int px, float sw) {
@@ -111,7 +126,7 @@ static unsigned char *rasterise_stroke(Shape *sh, float vb, int px, float sw) {
 
 /* ---- the icon set ---- */
 typedef struct { char name[32]; char *d; float vb, stroke; } IconDef;
-#define MAXDEFS 32
+#define MAXDEFS 48
 static IconDef defs[MAXDEFS]; static int ndefs;
 typedef struct { int def, px; AtlasSlot slot; GLuint own; unsigned use; } Cached; /* in the shared pages, or a texture of its own when they are full */
 static Cached cache[192]; static int ncache; static unsigned useTick;
@@ -141,7 +156,7 @@ static Cached *icon_get(int def, int px) {
   Shape sh = { 0 }; parse_path(defs[def].d, &sh);
   unsigned char *bmp = defs[def].stroke > 0 ? rasterise_stroke(&sh, defs[def].vb, px, defs[def].stroke) : rasterise(&sh, defs[def].vb, px);
   if (!atlas_put(bmp, px, px, -1, 0, &c->slot)) { c->slot.page = -1; c->own = gfx_tex_create(bmp, px, px, 1); }
-  free(bmp); for (int i = 0; i < sh.n; i++) free(sh.polys[i].p); free(sh.polys);
+  free(bmp); shape_free(&sh);
   c->use = useTick;
   return c;
 }

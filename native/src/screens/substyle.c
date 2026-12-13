@@ -50,15 +50,24 @@ static int idx(int k) {
   for (int i = 0; i < STYLES[k].n; i++) if (!strcmp(STYLES[k].o[i].v, v)) return i;
   return STYLES[k].def;
 }
+int substyle_nopts(int k) { return STYLES[k].n; }
+const char *substyle_key_of(int k) { return STYLES[k].key; }
+const char *substyle_opt(int k, int i) { return STYLES[k].o[i].v; }
 static int font_weight(int i) { return text_sub_weight(600, i); }
+int substyle_weight_now(int k) { return k == SUB_FONT ? font_weight(idx(k)) : 700; }
 static int pos_pct(void) { int p = atoi(store_get("subsPosPct", "0")); return p >= POS_MIN && p <= POS_MAX ? p : STYLES[SUB_POS].def; }
 float substyle_rest(void) { return SB_H * pos_pct() / 100.0f; }
 double substyle_delay(void) { return delay; }
 void substyle_reset_delay(void) { delay = 0; }
-static void value_text(int k, char *out, size_t cap) {
+void substyle_text(int k, char *out, size_t cap) {
   if (k == SUB_POS) snprintf(out, cap, "%d%%", pos_pct());
   else if (k == SUB_DELAY) snprintf(out, cap, tr("%s%.2f s"), delay > 0 ? "+" : "", delay);
   else snprintf(out, cap, "%s", tr(STYLES[k].o[idx(k)].lb));
+}
+float substyle_text_w(int k, int px) {
+  if (k == SUB_POS) return text_width("88%", px, 700, 0);
+  float m = 0; for (int i = 0; i < STYLES[k].n; i++) m = fmaxf(m, text_width(tr(STYLES[k].o[i].lb), px, k == SUB_FONT ? font_weight(i) : 700, 0));
+  return m;
 }
 static uint32_t hexcol(const char *h) { return 0xff000000u | (unsigned)strtoul(h + 1, NULL, 16); }
 /* dimmer is toward black, never see-through: readable over a bright scene */
@@ -101,29 +110,30 @@ float substyle_value(int k, float right, float cy, unsigned col) {
     gfx_ring(right - 2 * R, cy - R, 2 * R, 2 * R, R, 1.5f, WHITE_A(110));
     return 2 * R;
   }
-  char v[48]; value_text(k, v, sizeof v);
+  char v[48]; substyle_text(k, v, sizeof v);
   int weight = k == SUB_FONT ? font_weight(idx(k)) : 600;
   text_draw(v, right, cy - text_line_height(24) / 2.0f, 24, weight, col, 0, 0, ALIGN_RIGHT);
   return text_width(v, 24, weight, 0);
 }
 
 /* ---- the card ---- */
-int substyle_key(int k, int key) {
-  int vert = k == SUB_POS, d = key == (vert ? K_UP : K_RIGHT) ? 1 : key == (vert ? K_DOWN : K_LEFT) ? -1 : 0;
+int substyle_room(int k, int d) {
+  if (k == SUB_DELAY) return fabs(delay + d * DELAY_STEP) <= DELAY_MAX;
+  int v = (k == SUB_POS ? pos_pct() : idx(k)) + d;
+  return k == SUB_POS ? v >= POS_MIN && v <= POS_MAX : v >= 0 && v < STYLES[k].n;
+}
+int substyle_step(int k, int d) {
   char b[16];
-  if (!d) return 0;
-  if (k == SUB_DELAY) { if (fabs(delay + d * DELAY_STEP) > DELAY_MAX) return 0; delay += d * DELAY_STEP; }
-  else if (k == SUB_POS) {
-    int v = pos_pct() + d;
-    if (v < POS_MIN || v > POS_MAX) return 0;
-    snprintf(b, sizeof b, "%d", v); store_set(STYLES[k].key, b);
-  } else {
-    int i = idx(k) + d;
-    if (i < 0 || i >= STYLES[k].n) return 0;
-    store_set(STYLES[k].key, STYLES[k].o[i].v);
-  }
+  if (!d || !substyle_room(k, d)) return 0;
+  if (k == SUB_DELAY) delay += d * DELAY_STEP;
+  else if (k == SUB_POS) { snprintf(b, sizeof b, "%d", pos_pct() + d); store_set(STYLES[k].key, b); }
+  else store_set(STYLES[k].key, STYLES[k].o[idx(k) + d].v);
   changedAt = app_now();
   return 1;
+}
+int substyle_key(int k, int key) {
+  int vert = k == SUB_POS;
+  return substyle_step(k, key == (vert ? K_UP : K_RIGHT) ? 1 : key == (vert ? K_DOWN : K_LEFT) ? -1 : 0);
 }
 static void key_mark(const char *icon, float x, float cy, int on) {
   gfx_circle(x + 19, cy, 19, WHITE_A(30)); gfx_ring(x, cy - 19, 38, 38, 19, 1.5f, WHITE_A(on ? 90 : 40));
@@ -170,7 +180,7 @@ void substyle_card(int k, float a, float nx, float ny) {
   gfx_opacity_push(a); gfx_offset_push(nx, ny);
   gfx_shadow(x, y + 14, w, CARD_H, 30, 40, BLACK_A(110)); gfx_rrect(x, y, w, CARD_H, 30, RGBA(18, 16, 28, 222));
   gfx_rrect_v(x, y, w, CARD_H, 30, WHITE_A(18), WHITE_A(4)); gfx_ring(x, y, w, CARD_H, 30, 1, WHITE_A(36));
-  char v[48]; value_text(k, v, sizeof v);
+  char v[48]; substyle_text(k, v, sizeof v);
   float lift = 6 * (1 - ease_apply(EASE_OUT, clampf((float)((app_now() - changedAt) / 0.22), 0, 1))), vx = x + 28 + VW / 2;
   text_draw(v, vx, cy - 32 - lift, k == SUB_FONT ? 30 : 36, k == SUB_FONT ? font_weight(cur) : 800, WHITE_A(255), 0, VW, ALIGN_CENTER);
   text_draw(tr(STYLES[k].title), vx, cy + 18, 20, 600, WHITE_A(160), 0.3f, VW, ALIGN_CENTER);

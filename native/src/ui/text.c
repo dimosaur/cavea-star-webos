@@ -619,6 +619,8 @@ static void build_key(char *b, size_t cap, const char *utf8, int px, int weight,
   char *q = b; q = key_int(q, px); *q++ = '|'; q = key_int(q, weight); *q++ = '|'; q = key_int(q, key_round(tracking * 100)); *q++ = '|'; q = key_int(q, key_round(maxW)); *q++ = '|';
   size_t n = strlen(utf8), room = cap - (size_t)(q - b) - 1; if (n > room) n = room; memcpy(q, utf8, n); q[n] = 0;
 }
+static unsigned missed;
+unsigned text_missed(void) { return missed; }
 static const SbLine *text_line(const char *utf8, int px, int weight, float tracking, float maxW) {
   if (!utf8) utf8 = "";
   build_key(keybuf, sizeof keybuf, utf8, px, weight, tracking, maxW);
@@ -626,8 +628,8 @@ static const SbLine *text_line(const char *utf8, int px, int weight, float track
   Entry *e = cache_find(keybuf, h, &slot);
   if (e && e->slot.page >= 0 && !atlas_valid(&e->slot)) { int at = (int)(e - cache); cache_drop(at); e = cache_find(keybuf, h, &slot); } /* its page was wiped */
   if (e) return &e->line;
-  if (pend_has(keybuf, h)) return NULL; /* on its way from the text thread */
-  if (textThread && frameLines >= 2 && syncMs > TEXT_SYNC_MS) { text_ask(keybuf, h, utf8, px, weight, tracking, maxW); return NULL; } /* the rest goes to the text thread */
+  if (pend_has(keybuf, h)) { missed++; return NULL; } /* on its way from the text thread */
+  if (textThread && frameLines >= 2 && syncMs > TEXT_SYNC_MS) { text_ask(keybuf, h, utf8, px, weight, tracking, maxW); missed++; return NULL; } /* the rest goes to the text thread */
   frameLines++; Uint64 ts0 = SDL_GetPerformanceCounter();
   if (cacheCount >= CACHE_N - 8 || slot < 0) { cache_evict(); cache_find(keybuf, h, &slot); if (slot < 0) return NULL; }
   int n; uint32_t *cps = to_cps(utf8, &n, 1);

@@ -24,6 +24,7 @@
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "src/webp/decode.h"
+#include "ui/svgpic.h"
 
 /* rounded corners into the alpha (1 px of smoothing, the colour is kept so filtering leaves no dark rim) */
 static void round_corners(unsigned char *px, int w, int h, float r) {
@@ -170,6 +171,21 @@ static unsigned char *jpeg_scaled(const Img *im, const unsigned char *data, size
   tj_destroy(t); return px;
 }
 #endif
+/* softened: three box blurs, close to a Gaussian one (for a small picture: what glass shows of the page behind) */
+static void soften(unsigned char *px, int w, int h, int r) {
+  int m = w > h ? w : h; unsigned char *line = malloc((size_t)m * 4); if (!line) return;
+  for (int pass = 0; pass < 6; pass++) {
+    int down = pass & 1, n = down ? h : w, lines = down ? w : h; size_t step = down ? (size_t)w * 4 : 4, next = down ? 4 : (size_t)w * 4;
+    for (int l = 0; l < lines; l++) {
+      unsigned char *p = px + l * next;
+      for (int i = 0; i < n; i++) memcpy(line + i * 4, p + i * step, 4);
+      for (int c = 0; c < 4; c++) for (int i = 0; i < n; i++) {
+        int s = 0; for (int k = -r; k <= r; k++) { int j = i + k; s += line[(j < 0 ? 0 : j >= n ? n - 1 : j) * 4 + c]; }
+        p[i * step + c] = (unsigned char)((s + r) / (2 * r + 1)); }
+    }
+  }
+  free(line);
+}
 static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, const char *key) {
   int w, h, ch = 4; unsigned char *px;
   if (len > 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4)) { /* WebP: decoded straight at the size it is shown (a third of the work for a poster) */
@@ -183,7 +199,7 @@ static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, c
 #if defined(SB_WEBOS)
     if (!(px = jpeg_scaled(im, data, len, &w, &h)))
 #endif
-    px = stbi_load_from_memory(data, (int)len, &w, &h, &ch, 4); } /* (a JPEG at a half, quarter or eighth of its size when that still covers its box) */
+    px = svgpic_is(data, len) ? svgpic_render(data, len, w = h = im->w > im->h ? im->w : im->h) : stbi_load_from_memory(data, (int)len, &w, &h, &ch, 4); } /* (a JPEG at a half, quarter or eighth of its size when that still covers its box) */
   if (px && fromNet) { int shownBig = !(im->fit >= 0) && (long)im->w * im->h > 1280L * 720; /* (no small copy is kept for those) */
     if (len <= 300 * 1024 || shownBig) cache_write(key, data, len); } /* a big original is not kept when its small copy is: a 783 KB backdrop pushed out dozens of posters */
   free(data);
@@ -193,6 +209,7 @@ static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, c
     if (im->fit > 0) { if (ta > ba) { cw = h * ba; cx = (w - cw) / 2; } else if (ta < ba) { ch = w / ba; cy = im->fit == 2 ? 0 : (h - ch) / 2; } }
     unsigned char *out = sb_resample_rgba(px, w, h, cx, cy, cw, ch, im->w, im->h);
     free(px); if (!out) { im->state = 3; return; }
+    if (im->fit == 3) soften(out, im->w, im->h, 3);
     im->saveLater = 1; /* its small copy (before the corners: they are put back on load) is made out of the decode slot */
     im->px = out; im->pw = im->w; im->ph = im->h; im->aspect = ba; return;
   }
@@ -263,16 +280,19 @@ static long key_round(float f) { return (long)(f >= 0 ? f + 0.5f : f - 0.5f); }
 static const char *shaped_key(char *b, size_t cap, const char *url, int w, int h, float radius, int fit) {
   char *q = b; q = key_int(q, w); *q++ = 'x'; q = key_int(q, h); *q++ = ':'; q = key_int(q, fit); *q++ = ':'; q = key_int(q, key_round(radius * 10)); *q++ = '|';
   size_t n = strlen(url), room = cap - (size_t)(q - b) - 1; if (n > room) n = room; memcpy(q, url, n); q[n] = 0; return b; }
+static unsigned missed;
+unsigned img_missed(void) { return missed; }
+static GLuint tex_of(const Img *im) { if (!im->tex && !im->gone && im->fails < 6) missed++; return im->tex; }
 GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit) {
   if (!url || !*url || w <= 0 || h <= 0) return 0;
   char k[2300]; Img *im = request_as(shaped_key(k, sizeof k, url, w, h, radius, fit), url, w, h, fit, radius);
-  return im->tex;
+  return tex_of(im);
 }
 GLuint img_get(const char *url, int w, int h, float *aspect) {
   if (!url || !*url) return 0;
   Img *im = request(url, w, h);
   if (aspect) *aspect = im->aspect > 0 ? im->aspect : (float)w / h;
-  return im->tex;
+  return tex_of(im);
 }
 int img_loaded(const char *url) { Img *im = find(url, fnv(url)); return im && im->tex; }
 

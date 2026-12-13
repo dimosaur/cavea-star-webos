@@ -7,6 +7,7 @@
 #include "core/cavea.h"
 #include "core/hit.h"
 #include "core/keys.h"
+#include "core/store.h"
 #include "core/tr.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
@@ -75,7 +76,7 @@ static void enter(const void *params) {
   cavea_detail_free(T.d); T.d = NULL;
   T.gen++;
   T.t = *(const CvTitle *)params;
-  snprintf(T.autoplay, sizeof T.autoplay, "%s", T.t.episodeId);
+  snprintf(T.autoplay, sizeof T.autoplay, "%s", strcmp(store_get("contOpen", "play"), "page") ? T.t.episodeId : ""); /* (or its page, as Settings says) */
   T.zone = T.ep = T.starting = T.btn = T.removing = 0; T.reloadIn = -1;
   tween_set(&T.x, 0); tween_set(&T.fade, 0); tween_set(&T.tabX, 0); tween_set(&T.tabW, 0);
   tween_set(&T.tabS, 0); T.tabFor = -1; T.epsMoved = 0;
@@ -239,7 +240,6 @@ static void tick(float dt) {
 
 static void draw(void) {
   ui_backdrop(T.t.banner, T.fade.v);
-  ui_logo(LEFT, 60, 52);
   const char *name = T.d ? T.d->t.name : T.t.name;
   ui_name(name, LEFT, 200, 72);
   if (!T.d) {
@@ -270,11 +270,11 @@ static void draw(void) {
     after += 20 + ui_button_w(rl, "close");
   }
   if (T.starting) ui_spinner(after + 50, by + 36, 18, 1);
-  else if (resume && e->duration > 0) {
+  else if (resume && cavea_left(e) > 0) {
     float px = after + 30, pw = 220;
     gfx_rrect(px, by + 33, pw, 6, 3, WHITE_A(60));
     gfx_rrect(px, by + 33, pw * e->progress, 6, 3, ACC);
-    char left[64], tl[24]; ui_fmt_time(e->duration - e->at, tl, sizeof tl); snprintf(left, sizeof left, tr("%s left"), tl);
+    char left[64], tl[24]; ui_fmt_time(cavea_left(e), tl, sizeof tl); snprintf(left, sizeof left, tr("%s left"), tl);
     text_draw(left, px + pw + 18, by + 20, 24, 500, WHITE_A(190), 0, 300, ALIGN_LEFT);
   }
 
@@ -299,7 +299,7 @@ static void draw(void) {
       if (!T.tabW.v) { tween_set(&T.tabX, xs[s]); tween_set(&T.tabW, ws[s]); }
       else { tween_to(&T.tabX, xs[s], GLIDE_DUR, GLIDE_EASE); tween_to(&T.tabW, ws[s], GLIDE_DUR, GLIDE_EASE); }
       int tf = T.zone == 1; float nx = tf ? nudge_x(&T.nudge) : 0;
-      for (int i = 0; i < n; i++) { gfx_rrect(xs[i] - shift + nx, ty, ws[i], th, th / 2, WHITE_A(16)); gfx_ring(xs[i] - shift + nx, ty, ws[i], th, th / 2, 1.5f, WHITE_A(46)); }
+      for (int i = 0; i < n; i++) if (xs[i] - shift < SB_W && xs[i] + ws[i] - shift > 0) ui_glass(xs[i] - shift + nx, ty, ws[i], th, th / 2, 1, i % 7);
       float px = T.tabX.v - shift + nx;
       if (tf) lglass_accent(px, ty, T.tabW.v, th, th / 2, 1);
       else { gfx_rrect(px, ty, T.tabW.v, th, th / 2, WHITE_A(56)); gfx_ring(px, ty, T.tabW.v, th, th / 2, 2, WHITE_A(150)); }

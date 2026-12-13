@@ -5,7 +5,7 @@
 #define SB_ANIM_H
 #include <math.h>
 
-typedef enum { EASE_OUT = 0, EASE_CSS_EASE, EASE_ROW, EASE_SNAP, EASE_WEB } Ease;
+typedef enum { EASE_OUT = 0, EASE_CSS_EASE, EASE_ROW, EASE_SNAP, EASE_WEB, EASE_OUT_BACK, EASE_IN_OUT } Ease;
 static inline float ease_bezier(float x1, float y1, float x2, float y2, float x);
 
 typedef struct {
@@ -22,6 +22,8 @@ static inline float ease_apply(Ease e, float x) {
     case EASE_ROW: return ease_bezier(.25f, 1, .5f, 1, x);
     case EASE_SNAP: return ease_bezier(.23f, 1, .32f, 1, x);
     case EASE_WEB: return ease_bezier(.2f, .8f, .2f, 1, x);
+    case EASE_OUT_BACK: { float c = 0.936f, y = x - 1; return 1 + (c + 1) * y * y * y + c * y * y; }
+    case EASE_IN_OUT: return x < 0.5f ? 2 * x * x : 1 - powf(-2 * x + 2, 2) / 2;
     default: return 1 - powf(1 - x, 3);  /* EASE_OUT ~ cubic-bezier(.2,.8,.2,1) */
   }
 }
@@ -38,6 +40,13 @@ static inline int tween_tick(Tween *t, float dt) {
   t->t += dt; float x = t->t / t->dur;
   if (x >= 1) { t->v = t->to; t->on = 0; return 1; }
   t->v = t->from + (t->to - t->from) * ease_apply(t->ease, x); return 1;
+}
+
+/* a spring: s goes to `to` with a little give */
+typedef struct { float s, v; } Spring;
+static inline void spring_step(Spring *p, float to, float dt) {
+  if (dt > 0.033f) dt = 0.033f;
+  p->v += ((to - p->s) * 260 - p->v * 22) * dt; p->s += p->v * dt;
 }
 
 /* a one-shot timer: 0..1 over dur seconds */

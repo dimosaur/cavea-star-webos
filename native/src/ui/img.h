@@ -10,10 +10,11 @@ void   img_init(void);
    texture or 0. Also reports the texture's own aspect so the caller can cover-crop. */
 GLuint img_get(const char *url, int w, int h, float *aspect);
 /* the same picture made to fit the box exactly (fit 0: stretched to it, 1: cover-cropped at the
-   centre, 2: cover-cropped from the top) with its corners rounded by `radius` (layout units), so it
+   centre, 2: cover-cropped from the top, 3: as 1 and softened) with its corners rounded by `radius` (layout units), so it
    draws with the plain image program. A variant of its own; shares the download with img_get. */
 GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit);
 int    img_loaded(const char *url);      /* 1 when ready */
+unsigned img_missed(void);               /* counts the pictures asked for and not there yet (still to come) */
 void   img_pump(void);                   /* uploads finished decodes; call per frame (bounded work) */
 void   img_frame(void);                  /* marks the frame (for eviction) */
 void   img_release_unused(int keepMb);   /* evicts least recently drawn textures over the budget */

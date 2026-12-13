@@ -2,6 +2,7 @@
 #include "core/app.h"
 #include "core/hit.h"
 #include "core/keys.h"
+#include "core/store.h"
 #include "platform/plat.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -20,6 +21,15 @@ static char toast[200];
 static float toastLeft;
 
 uint32_t ACC = 0xffd840fb, ACC2 = 0xffe57dff, ACC3 = 0xfff0b3ff, ACC_FG = 0xffffffff; /* 0xAARRGGBB */
+/* (all of a middling lightness: white words are read on every one) */
+const Accent ACCENTS[] = { { "cavea", "Cavea", 0xd840fb }, { "violet", "Violet", 0x8c5cff }, { "blue", "Blue", 0x3b74f0 }, { "sky", "Sky blue", 0x2a93d5 }, { "turquoise", "Turquoise", 0x12999a },
+  { "green", "Green", 0x1f9d57 }, { "gold", "Gold", 0xc48a0c }, { "orange", "Orange", 0xe8681c }, { "red", "Red", 0xe0454a }, { "pink", "Pink", 0xec4899 }, { "grey", "Grey", 0x717a8c } };
+const int NACCENTS = sizeof ACCENTS / sizeof *ACCENTS;
+void accent_apply(void) {
+  const char *k = store_get("accent", "cavea"); int i = 0;
+  for (int j = 0; j < NACCENTS; j++) if (!strcmp(ACCENTS[j].key, k)) i = j;
+  ACC = 0xff000000u | ACCENTS[i].rgb; ACC2 = i ? col_mix(ACC, 0xffffffffu, 0.26f) : 0xffe57dff; ACC3 = i ? col_mix(ACC, 0xffffffffu, 0.6f) : 0xfff0b3ff;
+}
 uint32_t acc_a(float a) { return col_alpha(ACC | 0xff000000u, a); }
 
 void app_init(void) { lastKeyAt = app_now(); }
@@ -48,6 +58,12 @@ void app_replace(Scr s, const void *params) {
   stack[depth++] = s;
   enter(s, params);
 }
+void app_tab(Scr s) {
+  if (cur() && cur()->leave) cur()->leave();
+  depth = 1;
+  if (stack[0] != s) stack[depth++] = s;
+  enter(s, NULL);
+}
 void app_background(void) { if (cur() && cur()->background) cur()->background(); }
 void app_close(void) {
   if (depth && cur()->leave) cur()->leave();
@@ -60,10 +76,15 @@ void app_back(void) {
   enter(stack[depth - 1], NULL); /* NULL: back to it, its state kept */
 }
 
+static int okAgain;
+void app_ok_repeats(void) { okAgain = 1; }
 static void key_core(int k, int down, int repeat) {
   if (!down) { held = 0; return; }
   held = repeat;
   lastKeyAt = app_now();
+  if (!repeat) okAgain = 0;
+  else if (k == K_OK && !okAgain) return; /* (held: one press) */
+  if (repeat && k == K_BACK && app_screen() != SCR_LOGIN) return; /* (held: one step back, not out of the app; the sign-in erases with it) */
   if (k == K_EXIT) { quitting = 1; return; }
   Screen *sc = cur();
   if (sc && sc->key && sc->key(k)) return;

@@ -14,7 +14,7 @@ typedef struct {
   float x, y, u, v;
   uint32_t color;
   float cx, cy, hw, hh;
-  float radius, soft, ring;
+  float radius, soft, ring, pad;
 } Vtx;
 #define MAX_VTX 24576
 static Vtx vtx[MAX_VTX];
@@ -25,7 +25,7 @@ static GLuint curFbo; /* the framebuffer drawn into now (the screen's, or a targ
 static GLuint screenFbo;   /* what "the screen" is: 0, or an offscreen picture when the window is hidden (the Mac preview in the background) */
 static int nvtx;
 
-enum { P_SHAPE, P_ALPHA, P_PLAIN, P_PLAINIMG, P_GLARE, P_N }; /* plain: no rounded corners, no soft edge: the cheapest fragment work (full-screen layers) */
+enum { P_SHAPE, P_ALPHA, P_PLAIN, P_PLAINIMG, P_GLARE, P_LIQUID, P_IMAGE, P_BLUR, P_N }; /* plain: no rounded corners, no soft edge: the cheapest fragment work (full-screen layers) */
 typedef struct { GLuint prog; GLint aPos, aUv, aCol, aRect, aPar, uScale, uView, uTex; } Prog;
 static Prog progs[P_N];
 static int curProg = -1;
@@ -42,14 +42,14 @@ static float offx[16], offy[16]; static int noff; static float curOx, curOy;
 static float scx[16], scy[16], scOx[16], scOy[16]; static int nsc; static float curSx = 1, curSy = 1;
 
 static const char *VS =
-  "attribute vec2 aPos; attribute vec2 aUv; attribute vec4 aCol; attribute vec4 aRect; attribute vec3 aPar;\n"
+  "attribute vec2 aPos; attribute vec2 aUv; attribute vec4 aCol; attribute vec4 aRect; attribute vec4 aPar;\n"
   "uniform float uScale; uniform vec2 uView;\n"
-  "varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec3 vPar; varying vec2 vPos;\n"
+  "varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vPar; varying vec2 vPos;\n"
   "void main(){ vUv=aUv; vCol=aCol; vRect=aRect; vPar=aPar; vPos=aPos;\n"
   "  vec2 p = aPos * uScale; gl_Position = vec4(p.x / uView.x * 2.0 - 1.0, 1.0 - p.y / uView.y * 2.0, 0.0, 1.0); }\n";
 /* signed distance to the rounded rectangle, in layout units; soft = edge width (1 px of AA, or a blur) */
 static const char *FS_COMMON =
-  "varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec3 vPar; varying vec2 vPos;\n"
+  "varying vec2 vUv; varying vec4 vCol; varying vec4 vRect; varying vec4 vPar; varying vec2 vPos;\n"
   "uniform float uScale;\n"
   "float sdf(){ vec2 q = abs(vPos - vRect.xy) - (vRect.zw - vec2(vPar.x)); return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vPar.x; }\n"
   "float cover(float d, float soft){ return 1.0 - smoothstep(-soft, soft, d); }\n";
@@ -60,6 +60,16 @@ static const char *FS_SHAPE =
   "  gl_FragColor = vec4(vCol.rgb, vCol.a * a); }\n";
 static const char *FS_PLAIN = "void main(){ gl_FragColor = vCol; }\n";
 static const char *FS_PLAINIMG = "uniform sampler2D uTex;\nvoid main(){ gl_FragColor = texture2D(uTex, vUv) * vCol; }\n";
+static const char *FS_IMAGE =
+  "uniform sampler2D uTex;\n"
+  "void main(){ vec4 t = texture2D(uTex, vUv); gl_FragColor = vec4(t.rgb * vCol.rgb, t.a * vCol.a * cover(sdf(), 0.5 / uScale)); }\n";
+/* one pass of a 9-tap gaussian (5 fetches between texels, linear filtering does the rest); vPar.xy = the step */
+static const char *FS_BLUR =
+  "uniform sampler2D uTex;\n"
+  "void main(){ vec2 d = vPar.xy; vec4 c = texture2D(uTex, vUv) * 0.2270270270;\n"
+  "  c += (texture2D(uTex, vUv + d * 1.3846153846) + texture2D(uTex, vUv - d * 1.3846153846)) * 0.3162162162;\n"
+  "  c += (texture2D(uTex, vUv + d * 3.2307692308) + texture2D(uTex, vUv - d * 3.2307692308)) * 0.0702702703;\n"
+  "  gl_FragColor = c; }\n";
 /* glass catching the light: a wide soft sweep and a thin bright streak just behind it, both slanted, stronger towards
    the top as on a pane lit from above, a small glint in the top left corner (bright as the sweep passes it, then
    resting faint, drifting a little with it), and a faint rim along the edge (the glass's thickness); vPar.z: where the sweep is, 0..1 across */
@@ -69,10 +79,27 @@ static const char *FS_GLARE =
   "  float wide = 1.0 - smoothstep(0.0, 0.26, abs(t - p)); wide *= wide;\n"
   "  float thin = 1.0 - smoothstep(0.0, 0.035, abs(t - (p - 0.17)));\n"
   "  float top = mix(1.0, 0.35, rel.y), rim = (1.0 - smoothstep(0.0, 3.0 * uScale, -d)) * mix(1.0, 0.35, rel.y);\n"
-  "  vec2 cg = (rel - vec2(0.12 + 0.05 * p, 0.09)) * vec2(1.0, vRect.w / vRect.z); cg = vec2(cg.x + cg.y * 0.45, cg.y - cg.x * 0.45);\n"
+  "  vec2 cg = (rel - vec2(0.12 + 0.05 * p + vPar.w, 0.09)) * vec2(1.0, vRect.w / vRect.z); cg = vec2(cg.x + cg.y * 0.45, cg.y - cg.x * 0.45);\n"
   "  float glint = exp(-dot(cg * vec2(9.0, 22.0), cg * vec2(9.0, 22.0))) * (0.35 + 0.65 * (1.0 - smoothstep(0.0, 0.3, abs(p - 0.12))));\n"
   "  float b = clamp((0.6 * wide + thin) * top + 1.1 * rim + 0.9 * glint, 0.0, 1.0);\n"
   "  gl_FragColor = vec4(vCol.rgb, vCol.a * a * b); }\n";
+/* liquid glass over a soft picture of what is behind it: towards the edge the picture is drawn in as by a lens, red
+   pulled more and blue less (a fringe), the bent edge leaning violet, the colours richer and a little lighter; a spot
+   of light (vCol.rg where on the box, vCol.b how strong, half of it) bends the picture under it as a small lens.
+   vPar = radius, uv per unit down, pull in units, uv per unit across */
+static const char *FS_LIQUID =
+  "uniform sampler2D uTex;\n"
+  "void main(){ float d = sdf(); float a = cover(d, 0.6 / uScale);\n"
+  "  vec2 rel = vPos - vRect.xy; float band = min(vRect.z, vRect.w);\n"
+  "  float e = clamp(1.0 + d / (band * 0.95), 0.0, 1.0); e = e * e * (3.0 - 2.0 * e); e *= e;\n"
+  "  vec2 n = rel / max(vRect.zw, vec2(1.0)); n *= inversesqrt(dot(n, n) + 0.0001);\n"
+  "  vec2 off = n * (vPar.z * e) * vec2(vPar.w, vPar.y);\n"
+  "  vec2 sp = (vRect.xy - vRect.zw) + vCol.rg * 2.0 * vRect.zw; vec2 ds = vPos - sp; float sr = max(vRect.w, 1.0) * 1.5;\n"
+  "  float q = clamp(1.0 - dot(ds, ds) / (sr * sr) * 0.25, 0.0, 1.0); q *= q; float lens = vCol.b * 2.0 * q * q; off += ds * lens * 0.75 * vec2(vPar.w, vPar.y);\n"
+  "  vec3 c = vec3(texture2D(uTex, vUv - off * 1.4).r, texture2D(uTex, vUv - off).g, texture2D(uTex, vUv - off * 0.6).b);\n"
+  "  float l = dot(c, vec3(0.299, 0.587, 0.114)); c = clamp(mix(vec3(l), c, 1.6 + 0.5 * lens) * (1.08 + 0.15 * lens) + 0.025 + 0.02 * lens, 0.0, 1.0);\n"
+  "  c = mix(c, c * vec3(1.03, 0.94, 1.1) + vec3(0.012, 0.0, 0.03), e * 0.45);\n"
+  "  gl_FragColor = vec4(c, vCol.a * a); }\n";
 static const char *FS_ALPHA =
   "uniform sampler2D uTex;\n"
   "void main(){ float t = texture2D(uTex, vUv).a; gl_FragColor = vec4(vCol.rgb, vCol.a * t); }\n";
@@ -97,6 +124,9 @@ static int program(Prog *p, const char *fs) {
 
 int gfx_init(int w, int h) {
   if (!program(&progs[P_SHAPE], FS_SHAPE) || !program(&progs[P_ALPHA], FS_ALPHA) || !program(&progs[P_PLAIN], FS_PLAIN) || !program(&progs[P_PLAINIMG], FS_PLAINIMG) || !program(&progs[P_GLARE], FS_GLARE)) return 0;
+  if (!program(&progs[P_LIQUID], FS_LIQUID)) progs[P_LIQUID].prog = 0; /* (the plain glass then) */
+  if (!program(&progs[P_IMAGE], FS_IMAGE)) progs[P_IMAGE].prog = 0; /* (square corners then) */
+  if (!program(&progs[P_BLUR], FS_BLUR)) progs[P_BLUR].prog = 0; /* (the small copy as it is) */
   glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glEnable(GL_BLEND);
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   gfx_resize(w, h);
@@ -116,7 +146,7 @@ static void use(int p) {
   glEnableVertexAttribArray(P->aUv); glVertexAttribPointer(P->aUv, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), &vtx[0].u);
   glEnableVertexAttribArray(P->aCol); glVertexAttribPointer(P->aCol, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vtx), &vtx[0].color);
   glEnableVertexAttribArray(P->aRect); glVertexAttribPointer(P->aRect, 4, GL_FLOAT, GL_FALSE, sizeof(Vtx), &vtx[0].cx);
-  glEnableVertexAttribArray(P->aPar); glVertexAttribPointer(P->aPar, 3, GL_FLOAT, GL_FALSE, sizeof(Vtx), &vtx[0].radius);
+  glEnableVertexAttribArray(P->aPar); glVertexAttribPointer(P->aPar, 4, GL_FLOAT, GL_FALSE, sizeof(Vtx), &vtx[0].radius);
 }
 static void gfx_flush(void) {
   if (!nvtx || curProg < 0) return;
@@ -134,10 +164,11 @@ static void apply_clip(void) {
   else glDisable(GL_SCISSOR_TEST);
 }
 void gfx_set_screen_fbo(GLuint fbo) { if (curFbo == screenFbo) curFbo = fbo; screenFbo = fbo; }
+static void no_state(void) { nclip = 0; nopac = 0; curOpac = 1; noff = 0; curOx = curOy = 0; nsc = 0; curSx = curSy = 1; }
 void gfx_begin(uint32_t c) {
   glBindFramebuffer(GL_FRAMEBUFFER, screenFbo); curFbo = screenFbo;
   frameCounter++; pool_age();
-  nvtx = 0; curProg = -1; curTex = 0; nclip = 0; nopac = 0; curOpac = 1; noff = 0; curOx = curOy = 0; nsc = 0; curSx = curSy = 1;
+  nvtx = 0; curProg = -1; curTex = 0; no_state();
   glDisable(GL_SCISSOR_TEST);
   glClearColor(((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, ((c >> 24) & 255) / 255.0f);
   glClear(GL_COLOR_BUFFER_BIT);
@@ -150,6 +181,7 @@ static uint32_t to_abgr(uint32_t c) { /* 0xAARRGGBB -> bytes R,G,B,A in memory (
   return ((uint32_t)(a + 0.5f) << 24) | ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
 }
 static void xform(float *x, float *y) { *x = *x * curSx + curOx; *y = *y * curSy + curOy; }
+static float quadPad; /* the next quad's fourth parameter (then none again) */
 static void quad(int prog, GLuint tex, float x, float y, float w, float h, float radius, float soft, float ring, float grow,
                  uint32_t c00, uint32_t c10, uint32_t c01, uint32_t c11, float u0, float v0, float u1, float v1) {
   if (prog != curProg || (prog != P_SHAPE && prog != P_PLAIN && tex != curTex) || nvtx + 6 > MAX_VTX) { gfx_flush(); curProg = prog; curTex = tex; batchOpaque = 1; }
@@ -162,10 +194,11 @@ static void quad(int prog, GLuint tex, float x, float y, float w, float h, float
   float gx0 = x0 - grow, gy0 = y0 - grow, gx1 = x1 + grow, gy1 = y1 + grow;
   Vtx *q = &vtx[nvtx]; nvtx += 6;
   uint32_t k00 = to_abgr(c00), k10 = to_abgr(c10), k01 = to_abgr(c01), k11 = to_abgr(c11);
-  Vtx a = { gx0, gy0, u0, v0, k00, cx, cy, hw, hh, radius, soft, ring };
-  Vtx b = { gx1, gy0, u1, v0, k10, cx, cy, hw, hh, radius, soft, ring };
-  Vtx d = { gx0, gy1, u0, v1, k01, cx, cy, hw, hh, radius, soft, ring };
-  Vtx e = { gx1, gy1, u1, v1, k11, cx, cy, hw, hh, radius, soft, ring };
+  float pad = quadPad; quadPad = 0;
+  Vtx a = { gx0, gy0, u0, v0, k00, cx, cy, hw, hh, radius, soft, ring, pad };
+  Vtx b = { gx1, gy0, u1, v0, k10, cx, cy, hw, hh, radius, soft, ring, pad };
+  Vtx d = { gx0, gy1, u0, v1, k01, cx, cy, hw, hh, radius, soft, ring, pad };
+  Vtx e = { gx1, gy1, u1, v1, k11, cx, cy, hw, hh, radius, soft, ring, pad };
   q[0] = a; q[1] = b; q[2] = d; q[3] = b; q[4] = e; q[5] = d;
 }
 static int invisible(uint32_t c) { return ((c >> 24) & 255) == 0 || curOpac <= 0.002f; }
@@ -223,7 +256,10 @@ static uint32_t bilerp(uint32_t c00, uint32_t c10, uint32_t c01, uint32_t c11, f
   return col_mix(col_mix(c00, c10, fx), col_mix(c01, c11, fx), fy);
 }
 /* the nine pieces over the rect grown by the corner's margin; colours are spread over the grown rect like the shader version's vertices */
+static int liveShapes;
+int gfx_live_shapes(int on) { int was = liveShapes; liveShapes = on; return was; }
 static int nine(int kind, float x, float y, float w, float h, float r, float t, float blur, uint32_t c00, uint32_t c10, uint32_t c01, uint32_t c11) {
+  if (liveShapes) return 0;
   float hw = w * 0.5f, hh = h * 0.5f; if (r > hw) r = hw; if (r > hh) r = hh; if (r < 0) r = 0;
   const Corner *k = corner_get(kind, r, t, blur); if (!k) return 0;
   GLuint tex = atlas_tex(k->slot.page); stickyPage = k->slot.page;
@@ -264,7 +300,8 @@ void gfx_rrect_h(float x, float y, float w, float h, float r, uint32_t l, uint32
   if (!nine(CK_FILL, x, y, w, h, r, 0, 0, l, rt, l, rt)) quad(P_SHAPE, 0, x, y, w, h, r, 0, 0, 1, l, rt, l, rt, 0, 0, 1, 1); }
 void gfx_ring(float x, float y, float w, float h, float r, float t, uint32_t c) { if (invisible(c) || clipped_out(x, y, w, h)) return;
   if (!nine(CK_RING, x, y, w, h, r, t, 0, c, c, c, c)) quad(P_SHAPE, 0, x, y, w, h, r, 0, t, 1, c, c, c, c, 0, 0, 1, 1); }
-void gfx_glare(float x, float y, float w, float h, float r, float pos, uint32_t c) { if (invisible(c) || clipped_out(x, y, w, h)) return; batchOpaque = 0; quad(P_GLARE, 0, x, y, w, h, r, 0, pos, 1, c, c, c, c, 0, 0, 1, 1); }
+void gfx_glare(float x, float y, float w, float h, float r, float pos, uint32_t c) { gfx_glare_at(x, y, w, h, r, pos, c, 0); }
+void gfx_glare_at(float x, float y, float w, float h, float r, float pos, uint32_t c, float at) { if (invisible(c) || clipped_out(x, y, w, h)) return; batchOpaque = 0; quadPad = at; quad(P_GLARE, 0, x, y, w, h, r, 0, pos, 1, c, c, c, c, 0, 0, 1, 1); }
 void gfx_ring_out(float x, float y, float w, float h, float r, float t, uint32_t c) { gfx_ring(x - t, y - t, w + 2 * t, h + 2 * t, r + t, t, c); }
 void gfx_shadow(float x, float y, float w, float h, float r, float blur, uint32_t c) { if (invisible(c) || clipped_out(x - blur, y - blur, w + 2 * blur, h + 2 * blur)) return;
   if (!nine(CK_SHADOW, x, y, w, h, r, 0, blur, c, c, c, c)) quad(P_SHAPE, 0, x, y, w, h, r, blur, 0, blur + 1, c, c, c, c, 0, 0, 1, 1); }
@@ -332,6 +369,19 @@ void gfx_image(GLuint tex, float x, float y, float w, float h, uint32_t tint, fl
   { float f = fade_of(tex); if (f < 1) tint = col_alpha(tint, f); }
   quad(P_PLAINIMG, tex, x, y, w, h, 0, 0, 0, 0, tint, tint, tint, tint, u0, v0, u1, v1);
 }
+void gfx_image_round(GLuint tex, float x, float y, float w, float h, float r, uint32_t tint, float u0, float v0, float u1, float v1) {
+  if (!progs[P_IMAGE].prog) { gfx_image(tex, x, y, w, h, tint, u0, v0, u1, v1); return; }
+  if (!tex || invisible(tint) || clipped_out(x, y, w, h)) return;
+  quad(P_IMAGE, tex, x, y, w, h, r, 0, 0, 1, tint, tint, tint, tint, u0, v0, u1, v1);
+}
+int gfx_has_liquid(void) { return progs[P_LIQUID].prog != 0; }
+void gfx_liquid(GLuint tex, float x, float y, float w, float h, float r, float pull, float alpha, float su, float sv, float sk, float u0, float v0, float u1, float v1) {
+  if (!tex || alpha <= 0.002f || curOpac <= 0.002f || clipped_out(x, y, w, h)) return;
+  float sx = (u1 - u0) / w, sy = (v1 - v0) / h; /* uv per layout unit */
+  uint32_t c = RGBA((int)(fminf(fmaxf(su, 0), 1) * 255), (int)(fminf(fmaxf(sv, 0), 1) * 255), (int)(fminf(fmaxf(sk * 0.5f, 0), 1) * 255 + 0.5f), (int)(255 * alpha));
+  quadPad = sx / (curSx != 0 ? curSx : 1);
+  quad(P_LIQUID, tex, x, y, w, h, r, sy / (curSy != 0 ? curSy : 1), pull * curSx, 0, c, c, c, c, u0, v0, u1, v1);
+}
 void gfx_alpha_tex_uv(GLuint tex, float x, float y, float w, float h, uint32_t c, float u0, float v0, float u1, float v1) {
   if (!tex || invisible(c) || clipped_out(x, y, w, h)) return;
   quad(P_ALPHA, tex, x, y, w, h, 0, 0, 0, 0, c, c, c, c, u0, v0, u1, v1);
@@ -359,6 +409,29 @@ int gfx_target_create(GfxTarget *t, int w, int h) {
   t->w = w; t->h = h; return 1;
 }
 void gfx_target_free(GfxTarget *t) { if (t->fbo) glDeleteFramebuffers(1, &t->fbo); if (t->tex) gfx_tex_free(t->tex); memset(t, 0, sizeof *t); }
+
+static struct { GLuint fbo; int w, h; float scl; } scr; /* the screen, while a target is drawn into */
+void gfx_target_begin(GfxTarget *t, uint32_t c) {
+  gfx_flush(); no_state();
+  scr.fbo = curFbo; scr.w = surfW; scr.h = surfH; scr.scl = scl;
+  glBindFramebuffer(GL_FRAMEBUFFER, t->fbo); curFbo = t->fbo; gfx_resize(t->w, t->h);
+  glDisable(GL_SCISSOR_TEST);
+  glClearColor(((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, ((c >> 24) & 255) / 255.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+}
+void gfx_target_end(void) {
+  gfx_flush(); no_state(); glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_FRAMEBUFFER, scr.fbo); curFbo = scr.fbo;
+  surfW = scr.w; surfH = scr.h; scl = scr.scl; glViewport(0, 0, surfW, surfH);
+}
+void gfx_blur_pass(GfxTarget *dst, const GfxTarget *src, int vertical) {
+  if (!progs[P_BLUR].prog) return;
+  gfx_target_begin(dst, 0);
+  float dx = vertical ? 0 : 1.0f / src->w, dy = vertical ? 1.0f / src->h : 0, h = dst->h * SB_W / dst->w; uint32_t k = 0xffffffffu;
+  quad(P_BLUR, src->tex, 0, 0, SB_W, h, 0, dy, 0, 0, k, k, k, k, 0, 1, 1, 0);
+  for (int i = nvtx - 6; i < nvtx; i++) vtx[i].radius = dx; /* (quad() keeps a radius within the box's half: the step as it is) */
+  gfx_target_end();
+}
 
 /* ---- state stacks ------------------------------------------------------------------------- */
 void gfx_xform_point(float *x, float *y) { xform(x, y); } /* layout -> screen, with the offset and scale stacks (for the pointer's rectangles) */

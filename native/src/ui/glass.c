@@ -2,20 +2,37 @@
 #include "core/app.h"
 #include <math.h>
 
+static float lightAt;
+void lglass_light(float at) { lightAt = at; }
 /* the shell that every pill and button of the bar and the player share */
 void lglass_shell(float x, float y, float w, float h, float r, uint32_t body, float k) {
   if (k <= 0.004f) return;
-  gfx_shadow(x, y + h * 0.18f, w, h, r, fminf(h * 0.6f, 40), BLACK_A((int)(70 * fminf(k, 1))));
+  gfx_shadow(x, y + fminf(h * 0.18f, 16), w, h, r, fminf(h * 0.6f, 40), BLACK_A((int)(70 * fminf(k, 1))));
   if (body >> 24) gfx_rrect(x, y, w, h, r, col_alpha(body, fminf(k, 1)));
   gfx_rrect(x, y, w, h, r, acc_a(0.07f * fminf(k, 1.4f))); /* the accent's tint */
   gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(fminf(30 * k, 70))), WHITE_A(0)); /* the sheen from the top */
   gfx_ring(x, y, w, h, r, fminf(h * 0.12f, 5), RGBA(176, 128, 255, (int)(fminf(16 * k, 28)))); /* the edge bending the light violet, as the liquid glass's does */
   gfx_ring(x, y, w, h, r, 1, WHITE_A((int)(fminf(36 * k, 90))));
-  gfx_glare(x, y, w, h, r, -2, WHITE_A((int)(0.55f * fminf(k, 1.4f) * 255))); /* the sweep out of sight: its rim and its glint at the top left alone */
+  gfx_glare_at(x, y, w, h, r, -2, WHITE_A((int)(0.55f * fminf(k, 1.4f) * 255)), lightAt); /* the sweep out of sight: its rim and its glint at the top left alone */
+}
+void lglass_liquid(GLuint t, float x, float y, float w, float h, float r, float u0, float v0, float u1, float v1, float alpha, float dl, float dr, float k, int seed, int small) {
+  if (k <= 0.004f) return;
+  if (!t || alpha <= 0.004f || !gfx_has_liquid()) { lglass_shell(x, y, w, h, r, RGBA(16, 16, 24, 110), k); return; }
+  float n = (float)seed, tm = (float)app_now() * (1 + 0.13f * n) + 17.0f * n, p = 2.39f * n, kk = fminf(k, 1.4f);
+  float su = 0.5f + 0.4f * (0.55f * sinf(tm * 0.27f + p) + 0.3f * sinf(tm * 0.43f + 2.0f + 1.7f * p) + 0.15f * sinf(tm * 0.71f + 4.4f + 2.3f * p)), sv = 0.32f + 0.1f * sinf(tm * 0.33f + 1.0f + p);
+  gfx_shadow(x, y + 12, w, h, r, 40, BLACK_A((int)(64 * fminf(k, 1))));
+  if (alpha < 0.999f) gfx_rrect(x, y, w, h, r, RGBA(16, 16, 24, (int)(110 * fminf(k, 1) * (1 - alpha))));
+  gfx_liquid(t, x, y, w, h, r, fminf(h * 0.5f, 30), alpha * fminf(k, 1), su, sv, (small ? 0.6f : 1.0f) * fminf(1, 80 / h), u0, v0, u1, v1);
+  gfx_rrect_h(x, y, w, h, r, col_alpha(PAGE, dl * alpha), col_alpha(PAGE, dr * alpha));
+  gfx_rrect(x, y, w, h, r, RGBA(10, 10, 16, (int)(18 * kk)));
+  gfx_rrect(x, y, w, h, r, acc_a(0.08f * k));
+  gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(fminf(28 * k, 70))), WHITE_A(0));
+  gfx_ring(x, y, w, h, r, 1, WHITE_A((int)(fminf(34 * k, 90))));
+  gfx_glare_at(x, y, w, h, r, -2, WHITE_A((int)((small ? 0.17f : 0.28f) * kk * 255)), su - 0.12f);
 }
 void lglass_accent(float x, float y, float w, float h, float r, float a) { /* the lit one: accent glass, its sheen crossing it from corner to corner, a thin glassy edge in a lighter accent */
   if (a <= 0.004f) return;
-  gfx_shadow(x, y + h * 0.18f, w, h, r, fminf(h * 0.6f, 40), BLACK_A((int)(70 * fminf(a, 1)))); /* (a plain shadow: no accent glow) */
+  gfx_shadow(x, y + fminf(h * 0.18f, 16), w, h, r, fminf(h * 0.6f, 40), BLACK_A((int)(70 * fminf(a, 1)))); /* (a plain shadow: no accent glow) */
   gfx_rrect_v(x, y, w, h, r, col_alpha(ACC2 | 0xff000000u, 0.94f * a), col_alpha(ACC | 0xff000000u, 0.94f * a));
   gfx_rrect_h(x, y, w, h, r, WHITE_A((int)(40 * a)), WHITE_A(0)); gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(34 * a)), WHITE_A(0)); /* the sheen: brightest at the top left, gone by the bottom right */
   gfx_rrect_v(x, y + h * 0.5f, w, h * 0.5f, r, BLACK_A(0), BLACK_A((int)(26 * a))); /* (and the lower edge a touch deeper) */
