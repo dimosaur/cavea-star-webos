@@ -29,7 +29,7 @@ static struct {
   CvTitle t;
   CvDetail *d;
   int loading, failed, zone /* 0 Play, 1 seasons, 2 episodes */, ep, starting, pending /* the episode being opened */;
-  int btn /* zone 0: 0 Play, 1 Remove from history (opened from Continue Watching) */, removing;
+  int btn /* zone 0: the one focused */, removing, listing /* the watchlist being changed */;
   char autoplay[40]; /* the episode to play once the title is here (Continue Watching) */
   float reloadIn;    /* back from the player: ask again after the last progress is in, -1 not */
   unsigned gen;
@@ -39,6 +39,8 @@ static struct {
   UiEdge edge; int epsMoved;
 } T;
 
+enum { B_PLAY, B_LIST /* signed in */, B_DROP /* opened from Continue Watching */, B_N };
+static int has_btn(int b) { return b == B_PLAY ? T.d && T.d->neps : b == B_LIST ? cavea_signed_in() : T.t.historyId[0] != 0; }
 static void scroll(void);
 static void play(int ep);
 static int next_of(int ep);
@@ -60,6 +62,7 @@ static void title_done(CvDetail *d, void *ud) {
     int nx = next_of(T.ep);
     if (nx >= 0) T.ep = nx; else go = 0;
   }
+  if (!has_btn(T.btn)) T.btn = d->neps || !has_btn(B_LIST) ? B_PLAY : B_LIST;
   scroll();
   if (go) play(T.ep);
 }
@@ -69,7 +72,7 @@ static void load(void) {
 }
 static void enter(const void *params) {
   if (!params) { /* back from the player: as it was, then refreshed; a next episode still opening is dropped */
-    T.gen++; T.starting = 0; T.loading = 0;
+    T.gen++; T.starting = T.loading = T.listing = 0;
     if (T.d && cavea_signed_in()) T.reloadIn = 1.5f;
     return;
   }
@@ -77,7 +80,7 @@ static void enter(const void *params) {
   T.gen++;
   T.t = *(const CvTitle *)params;
   snprintf(T.autoplay, sizeof T.autoplay, "%s", strcmp(store_get("contOpen", "play"), "page") ? T.t.episodeId : ""); /* (or its page, as Settings says) */
-  T.zone = T.ep = T.starting = T.btn = T.removing = 0; T.reloadIn = -1;
+  T.zone = T.ep = T.starting = T.btn = T.removing = T.listing = 0; T.reloadIn = -1;
   tween_set(&T.x, 0); tween_set(&T.fade, 0); tween_set(&T.tabX, 0); tween_set(&T.tabW, 0);
   tween_set(&T.tabS, 0); T.tabFor = -1; T.epsMoved = 0;
   load();
@@ -94,7 +97,7 @@ static void removed(int ok, const char *err, void *ud) {
   if ((unsigned)(uintptr_t)ud != T.gen) return;
   T.removing = 0;
   if (!ok) { app_toast(tr(err)); return; }
-  T.t.historyId[0] = 0; T.btn = 0;
+  T.t.historyId[0] = 0; if (T.btn == B_DROP) T.btn = B_PLAY;
   char ep[24], msg[160]; const char *en = entry_name(ep, sizeof ep);
   if (en) snprintf(msg, sizeof msg, tr("%s removed from your history"), en); else snprintf(msg, sizeof msg, tr("Removed from Continue Watching"));
   app_toast(msg);
@@ -104,6 +107,23 @@ static void remove_progress(void) {
   if (T.removing || !T.t.historyId[0]) return;
   T.removing = 1;
   cavea_drop_progress(T.t.historyId, removed, (void *)(uintptr_t)T.gen);
+}
+
+static void listed(int ok, int on, const char *err, void *ud) {
+  if ((unsigned)(uintptr_t)ud != T.gen) return;
+  T.listing = 0;
+  if (!ok) {
+    app_toast(tr(err));
+    if (!cavea_signed_in()) { T.btn = B_PLAY; if (app_screen() == SCR_TITLE) app_go(SCR_LOGIN, NULL); }
+    return;
+  }
+  if (T.d) T.d->t.listed = on;
+  app_toast(tr(on ? "Added to your watchlist" : "Removed from your watchlist"));
+}
+static void change_list(void) {
+  if (T.listing || !has_btn(B_LIST)) return;
+  T.listing = 1;
+  cavea_watchlist_set(T.d->t.id, !T.d->t.listed, listed, (void *)(uintptr_t)T.gen);
 }
 
 static int next_of(int ep) { return ep + 1 < T.d->neps && !T.d->eps[ep + 1].soon ? ep + 1 : -1; }
@@ -116,11 +136,14 @@ static void stream_ready(const VidSource *src, const CvWatch *w, const char *err
   if ((unsigned)(uintptr_t)ud != T.gen) return;
   T.starting = 0;
   if (!src) {
-    app_toast(tr(err));
+    if ((!strcmp(err, CV_NOT_OPENED) || !strcmp(err, CV_NEEDS_PLAN)) && cavea_lock(&T.d->eps[T.pending]) == CV_BUY) err = "Buy it on cavea.plus to watch it here";
+    app_toast_for(tr(err), 5);
     if (app_screen() == SCR_PLAYER) player_next_failed();
     else if (app_screen() == SCR_TITLE && !cavea_signed_in()) app_go(SCR_LOGIN, NULL);
+    else T.reloadIn = 1.5f; /* (a watchlist change whose answer play() dropped) */
     return;
   }
+  if (cavea_lock(&T.d->eps[T.pending]) == CV_SUBSCRIBE) cavea_plan(NULL, NULL); /* it opened all the same: subscribed since */
   T.ep = T.pending; scroll();
   const CvEpisode *e = &T.d->eps[T.ep];
   PlayerParams p = { .src = *src, .w = *w };
@@ -135,7 +158,7 @@ static void stream_ready(const VidSource *src, const CvWatch *w, const char *err
 static void play(int ep) {
   if (!T.d || !T.d->neps || T.starting) return;
   if (!cavea_signed_in()) { app_toast(tr("Sign in to watch")); app_go(SCR_LOGIN, NULL); return; }
-  T.pending = ep; T.starting = 1; T.removing = 0; T.reloadIn = -1;
+  T.pending = ep; T.starting = 1; T.removing = T.listing = 0; T.reloadIn = -1;
   T.gen++; /* (an older answer, a refresh included, no longer counts) */
   cavea_episode_stream(T.d->eps[ep].id, stream_ready, (void *)(uintptr_t)T.gen);
 }
@@ -208,7 +231,8 @@ static int key(int k) {
   switch (k) {
   case K_OK:
     if (T.zone == 1) { T.zone = 2; scroll(); return 1; } /* a season: into its episodes */
-    if (T.zone == 0 && T.btn == 1) { remove_progress(); return 1; }
+    if (T.zone == 0 && T.btn == B_LIST) { change_list(); return 1; }
+    if (T.zone == 0 && T.btn == B_DROP) { remove_progress(); return 1; }
     play(T.ep); return 1;
   case K_PLAY: case K_PLAYPAUSE: play(T.ep); return 1;
   case K_DOWN:
@@ -222,7 +246,7 @@ static int key(int k) {
     return 1;
   case K_LEFT: case K_RIGHT: {
     int d = k == K_RIGHT ? 1 : -1;
-    if (T.zone == 0 && T.t.historyId[0] && T.btn + d >= 0 && T.btn + d <= 1) { T.btn += d; return 1; }
+    if (T.zone == 0) { int b = T.btn + d; while (b >= 0 && b < B_N && !has_btn(b)) b += d; if (b >= 0 && b < B_N) { T.btn = b; return 1; } }
     if (T.zone == 1 && s + d >= 0 && s + d < n) { T.ep = st[s + d]; scroll(); } /* another season: from its first episode */
     else if (T.zone == 2 && T.ep + d >= st[s] && T.ep + d < st[s] + ct[s]) { T.ep += d; scroll(); }
     else nudge_start(&T.nudge, k);
@@ -255,19 +279,28 @@ static void draw(void) {
   text_draw_wrapped(T.d->description, LEFT, y, 960, 4, 27, 400, WHITE_A(185), 0, ALIGN_LEFT, 38);
 
   const CvEpisode *e = T.d->neps ? &T.d->eps[T.ep] : NULL;
-  int resume = e && cavea_resume_at(e->at, e->progress, e->creditsStart) > 0;
-  char label[96]; snprintf(label, sizeof label, "%s", resume ? tr("Resume") : tr("Play"));
-  if (e && T.d->neps > 1) snprintf(label, sizeof label, "%s  S%d E%d", resume ? tr("Resume") : tr("Play"), e->season, e->episode);
+  CvLock lock = e ? cavea_lock(e) : CV_OPEN;
+  int resume = e && !lock && cavea_resume_at(e->at, e->progress, e->creditsStart) > 0;
+  const char *verb = tr(lock == CV_SUBSCRIBE ? "Subscribe" : lock == CV_BUY ? "Buy" : resume ? "Resume" : "Play");
+  char label[96]; snprintf(label, sizeof label, "%s", verb);
+  if (e && T.d->neps > 1) snprintf(label, sizeof label, "%s  S%d E%d", verb, e->season, e->episode);
   const char *shown = T.starting ? tr("Opening…") : label;
   float bx = LEFT + (!T.zone ? nudge_x(&T.nudge) : 0), by = 560 + (!T.zone ? nudge_y(&T.nudge) : 0);
-  if (e) { ui_button(shown, "play", bx, by, 72, T.zone == 0 && T.btn == 0 ? 1 : 0); hit_add(LEFT, 560, ui_button_w(shown, "play"), 72, ptr_btn, 0, 0); }
-  float after = bx + ui_button_w(shown, "play");
-  if (e && T.t.historyId[0]) { /* opened from Continue Watching: it can come off it */
-    char ep[24], rl[96]; const char *en = entry_name(ep, sizeof ep);
-    if (en && !T.removing) snprintf(rl, sizeof rl, tr("Remove %s from history"), en); else snprintf(rl, sizeof rl, "%s", T.removing ? tr("Removing…") : tr("Remove from Continue Watching"));
-    ui_button(rl, "close", after + 20, by, 72, T.zone == 0 && T.btn == 1 ? 1 : 0);
-    hit_add(after + 20, 560, ui_button_w(rl, "close"), 72, ptr_btn, 1, 0);
-    after += 20 + ui_button_w(rl, "close");
+  float after = bx;
+  for (int b = 0; b < B_N; b++) {
+    if (!has_btn(b)) continue;
+    char ep[24], rl[96]; const char *l = shown, *ic = lock ? "lock" : "play";
+    if (b == B_LIST) { int on = T.d->t.listed; l = tr(on ? "On your watchlist" : "Add to watchlist"); ic = on ? "check" : "plus"; }
+    if (b == B_DROP) {
+      const char *en = entry_name(ep, sizeof ep);
+      if (en && !T.removing) snprintf(rl, sizeof rl, tr("Remove %s from history"), en); else snprintf(rl, sizeof rl, "%s", T.removing ? tr("Removing…") : tr("Remove from Continue Watching"));
+      l = rl; ic = "close";
+    }
+    if (after > bx) after += 20;
+    float w = ui_button_w(l, ic);
+    ui_button(l, ic, after, by, 72, T.zone == 0 && T.btn == b);
+    hit_add(after, 560, w, 72, ptr_btn, b, 0);
+    after += w;
   }
   if (T.starting) ui_spinner(after + 50, by + 36, 18, 1);
   else if (resume && cavea_left(e) > 0) {
@@ -314,6 +347,7 @@ static void draw(void) {
       float nx = f ? nudge_x(&T.nudge) : 0;
       ui_card(T.d->eps[i].thumb, x + nx, EPS_Y, EW, EH, 14, f, 1);
       if (T.d->eps[i].progress > 0) ui_progress(x + nx, EPS_Y, EW, EH, T.d->eps[i].progress);
+      if (strcmp(T.d->eps[i].access, T.d->t.access)) ui_access_badge(T.d->eps[i].access, T.d->eps[i].bought, x + nx + 10, EPS_Y + 10, 30, 1);
       char n[48]; snprintf(n, sizeof n, tr("Episode %d"), T.d->eps[i].episode);
       text_draw(n, x + nx, EPS_Y + EH + 22, 26, f ? 700 : 500, WHITE_A(f ? 255 : 190), 0, EW, ALIGN_LEFT);
       hit_add(x, EPS_Y, EW, EH + 60, ptr_ep, i, 0);

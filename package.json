@@ -1,6 +1,6 @@
 {
   "name": "cavea-star-webos",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Unofficial native app for Cavea Plus on LG webOS TVs",
   "license": "GPL-3.0-only",

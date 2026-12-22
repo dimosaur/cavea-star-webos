@@ -4,7 +4,7 @@
    at the top right, the bar with the time, and a row of glass buttons whose accent pill glides to the focused one
    and opens to show its name. Left / Right seek in steps that grow while held (the pill over the knob says how far),
    landing 1.2 s after the last press; OK plays / pauses; Up / Down bring the controls, the focus on the bar, the
-   buttons below it. Subtitles, Audio and Episodes open a panel on the right; a language chosen there is kept for the
+   buttons below it. Subtitles, Audio, Quality and Episodes open a panel on the right; what is chosen there is kept for the
    next films, and so is how the subtitles look, set on a card at the top (substyle.c). Where Cavea says when the intro
    is, OK skips it.
    Cavea hears how far the watch got as the website tells it: every 15 s of playing, after a seek, on pause and on
@@ -33,7 +33,9 @@
 #define NEXT_TAIL 15.0 /* no credits known, and no count to the next one: it is offered this long before the end */
 #define INTRO_SECS 3.0f /* its button fills this long, then the intro is skipped by itself */
 #define MAX_SPANS 48
-#define MAXBTN 6
+#define MAXBTN 7
+#define SLOW_AFTER 2.0 /* waiting in the middle of a film this long: the connection is called slow */
+#define SLOW_OPEN 12.0 /* (opening takes a while by itself) */
 #define BX 72.0f
 #define ROW_TOP (SB_H - 54 - 94)
 #define PR_H 72.0f
@@ -62,6 +64,7 @@ static struct {
   char spans[MAX_SPANS][48]; int nspans;
   double spanFrom, savedAt;
   int saveSoon;
+  char told[40]; /* the episode Cavea keeps no place in: said once each time it is opened */
   /* the next episode: offered at the credits, counting down; HELD: the count stopped, the offer stays */
   enum { NEXT_NONE, NEXT_COUNTING, NEXT_HELD, NEXT_ASKED, NEXT_OFF } next;
   int stay; /* Back stopped the count: the end does not start the next episode either */
@@ -72,14 +75,17 @@ static struct {
   int introBy;                  /* so once already: gone back to, it is not skipped by itself */
   VidTracks tr;
   /* the panel on the right, its focused row; the episodes': the season shown, from epS on, epN of them */
-  enum { PAN_NONE, PAN_SUBS, PAN_AUDIO, PAN_EPS } pan, panShown /* (still fading out) */;
+  enum { PAN_NONE, PAN_SUBS, PAN_AUDIO, PAN_QUAL, PAN_EPS } pan, panShown /* (still fading out) */;
   int panIdx, epS, epN;
   int sty, styShown;            /* the subtitle style being set on its card, the panel and the controls away (-1 none) */
   Tween panA, panY, panHl, inA, subB, styA;
   float dt, introT; /* (how long its button has been filling) */
+  double waitAt; /* since when the picture is waited for, 0 not */
+  int shown, hold; /* it has played since it was opened; paused as it was opened again: until it is */
 } P;
 
 static double now_(void) { return app_now(); }
+static int waiting(void) { return video_state() == VID_LOADING || video_starved(); }
 static int paused(void) { return video_state() == VID_PAUSED; }
 static int auto_next(void) { return strcmp(store_get("autoNext", "true"), "false") != 0; }
 static double next_secs(void) { return atof(store_get("nextSecs", "6")); }
@@ -119,6 +125,7 @@ static void build_btns(void) {
   B("beg", "restart", tr("Play from the beginning"), 0, 1);
   if (P.tr.nsubs) B("subs", "p_subs", tr("Subtitles"), 0, 1);
   if (P.tr.naudio > 1) B("aud", "p_aud", tr("Audio"), 0, 1);
+  B("qual", "p_qual", tr("Quality"), 0, 1);
   if (P.p.playEp) B("eps", "p_eps", tr("Episodes"), 0, 1);
   #undef B
   P.nbtn = i;
@@ -213,10 +220,44 @@ static int offer_keys(void) { return !P.osd && (P.next == NEXT_COUNTING || P.nex
 static void from_start(void) { cancel_seek(); span_close(video_time()); if (P.next != NEXT_ASKED) { P.next = NEXT_NONE; P.stay = 0; } P.introOff = P.introBy = 0; video_seek(0); if (paused()) video_play(); P.saveSoon = 1; }
 static void prompt_go(void) { if (P.prIdx == 1) go_next(); else P.next = NEXT_OFF; }
 
-/* ---- the panel: subtitles, audio, episodes ---- */
+/* ---- the picture's quality ---- */
+/* the "quality" setting: the picture's lines, the film's nearest at most and kept; "" Auto, as the connection carries.
+   The panel offers Auto and the film's own */
+#define MAX_Q 8
+static int q_rows(int *lines) { /* the lines of the rows after Auto; how many */
+  int l[MAX_Q], n = video_lines(l, MAX_Q), k = 0;
+  if (n <= 0) { lines[0] = 1080; lines[1] = 720; lines[2] = 480; return 3; } /* not known yet */
+  for (int i = 0; i < n; i++) if (l[i] <= 1080) lines[k++] = l[i];
+  return k;
+}
+static int quality(void) { /* the row in effect */
+  int want = atoi(store_get("quality", "")), l[MAX_Q], n = q_rows(l);
+  if (!want) return 0;
+  for (int i = 0; i < n; i++) if (l[i] <= want) return i + 1;
+  return n;
+}
+static const char *q_label(int i) {
+  static char b[48]; int l[MAX_Q] = { 0 }; q_rows(l);
+  if (i) snprintf(b, sizeof b, "%dp", l[i - 1]); else snprintf(b, sizeof b, "%s", tr("Auto"));
+  return b;
+}
+static void load(double start) {
+  VidSource s = { P.manifest, P.license[0] ? P.license : NULL, P.headers[0] ? P.headers : NULL, start,
+                  store_get("playAudio", ""), store_get("playSubs", ""), atoi(store_get("quality", "")) };
+  P.waitAt = 0; P.shown = 0; video_load(&s);
+}
+static void reopen(void) { /* the stream takes it as it opens: opened again where it stands */
+  if (video_state() == VID_ENDED) return;
+  double at = video_time(); int still = paused() || P.hold;
+  cancel_seek(); span_close(at); save(0);
+  if (P.headers[0]) snprintf(P.headers, sizeof P.headers, "%s", cavea_stream_headers()); /* (the session can have been renewed since) */
+  load(at); if ((P.hold = still)) video_pause();
+}
+
+/* ---- the panel: subtitles, audio, quality, episodes ---- */
 static int pan_langs(void) { return P.tr.nsubs + 1; } /* the subtitles' rows: Off, the languages, then their look */
-static int pan_rows(void) { return P.panShown == PAN_SUBS ? pan_langs() + SUB_NSTYLES : P.panShown == PAN_AUDIO ? P.tr.naudio : P.epN; }
-static int pan_on(void) { return P.panShown == PAN_SUBS ? P.tr.sub + 1 : P.panShown == PAN_AUDIO ? P.tr.audio : P.p.ep - P.epS; } /* the row in use */
+static int pan_rows(void) { return P.panShown == PAN_SUBS ? pan_langs() + SUB_NSTYLES : P.panShown == PAN_AUDIO ? P.tr.naudio : P.panShown == PAN_QUAL ? 1 + q_rows((int[MAX_Q]){ 0 }) : P.epN; }
+static int pan_on(void) { return P.panShown == PAN_SUBS ? P.tr.sub + 1 : P.panShown == PAN_AUDIO ? P.tr.audio : P.panShown == PAN_QUAL ? quality() : P.p.ep - P.epS; } /* the row in use */
 static void pan_season(int of) { /* the season of that episode */
   int s = P.p.eps[of].season, a = of, b = of;
   while (a > 0 && P.p.eps[a - 1].season == s) a--;
@@ -261,7 +302,12 @@ static void pan_choose(void) {
     }
   } else if (was == PAN_SUBS && i >= pan_langs()) { sty_open(i - pan_langs()); return; }
   else if (was == PAN_SUBS) { video_set_sub(i - 1); store_set("playSubs", i ? P.tr.subLang[i - 1] : ""); }
-  else { video_set_audio(i); store_set("playAudio", P.tr.audioLang[i]); }
+  else if (was == PAN_AUDIO) { video_set_audio(i); store_set("playAudio", P.tr.audioLang[i]); }
+  else if (i != quality()) {
+    int l[MAX_Q]; char v[12] = ""; q_rows(l);
+    if (i) snprintf(v, sizeof v, "%d", l[i - 1]);
+    store_set("quality", v); reopen();
+  }
   P.pan = PAN_NONE;
 }
 static void pan_key(int k) {
@@ -286,6 +332,7 @@ static void act(const char *id) {
   else if (!strcmp(id, "beg")) from_start();
   else if (!strcmp(id, "subs")) pan_open(PAN_SUBS);
   else if (!strcmp(id, "aud")) pan_open(PAN_AUDIO);
+  else if (!strcmp(id, "qual")) pan_open(PAN_QUAL);
   else if (!strcmp(id, "eps")) pan_open(PAN_EPS);
   arm_hide();
 }
@@ -298,11 +345,9 @@ static void enter(const void *params) {
   snprintf(P.manifest, sizeof P.manifest, "%s", P.p.src.manifest ? P.p.src.manifest : "");
   snprintf(P.license, sizeof P.license, "%s", P.p.src.license ? P.p.src.license : "");
   snprintf(P.headers, sizeof P.headers, "%s", P.p.src.headers ? P.p.src.headers : "");
-  VidSource s = { P.manifest, P.license[0] ? P.license : NULL, P.headers[0] ? P.headers : NULL, P.p.src.start,
-                  store_get("playAudio", ""), store_get("playSubs", "") };
   P.seekT = -1; P.rep = 0;
-  P.nspans = 0; P.spanFrom = -1; P.savedAt = P.p.src.start; P.saveSoon = 0;
-  P.next = NEXT_NONE; P.stay = 0; P.ended = 0; P.prIdx = 1;
+  P.nspans = 0; P.spanFrom = -1; P.savedAt = P.p.src.start; P.saveSoon = 0; P.told[0] = 0;
+  P.next = NEXT_NONE; P.stay = 0; P.ended = P.hold = 0; P.prIdx = 1;
   P.osd = 1; P.row = 1; P.bIdx = 0; P.skm = 0; arm_hide(); P.focSeen = 0; P.tip[0] = 0;
   Tween *on[] = { &P.dim, &P.dimT, &P.ttlA, &P.barA, &P.btnA, &P.topR, &P.focA };
   for (size_t i = 0; i < sizeof on / sizeof *on; i++) tween_set(on[i], 1);
@@ -311,7 +356,7 @@ static void enter(const void *params) {
   tween_set(&P.prB, 440); tween_set(&P.subB, 440);
   P.pan = P.panShown = PAN_NONE; P.sty = -1; substyle_reset_delay(); P.introOff = P.introBy = 0; P.introT = 0; P.tr = (VidTracks){ .sub = -1 };
   build_btns();
-  video_load(&s);
+  load(P.p.src.start);
 }
 static void leave(void) {
   span_close(video_time());
@@ -383,7 +428,7 @@ static void css(void) {
   tween_to(&P.dim, osd || pz ? 1 : skm ? .6f : 0, .3f, EASE_CSS_EASE);
   tween_to(&P.dimT, osd || pz ? 1 : 0, .3f, EASE_CSS_EASE);
   tween_to(&P.pzA, pz ? 1 : 0, .3f, EASE_CSS_EASE);
-  tween_to(&P.bufA, video_state() == VID_LOADING ? 1 : 0, .2f, EASE_CSS_EASE);
+  tween_to(&P.bufA, waiting() ? 1 : 0, .2f, EASE_CSS_EASE);
   tween_to(&P.skA, sk ? 1 : 0, .16f, EASE_CSS_EASE);
   tween_to(&P.knA, (osd && P.row == 1) || sk ? 1 : 0, .15f, EASE_CSS_EASE);
   tween_to(&P.prA, offered() ? 1 : 0, .3f, EASE_CSS_EASE);
@@ -404,11 +449,17 @@ static void tick(float dt) {
   for (int i = 0; i < P.nbtn; i++) tween_tick(&P.btns[i].dx, dt);
   nudge_tick(&P.nudge, dt);
   VidState st = video_state();
+  if (st == VID_PLAYING || st == VID_PAUSED) { P.shown = 1; P.hold = 0; }
+  if (!waiting() || video_waiting_cdm()) P.waitAt = 0; else if (P.waitAt <= 0) P.waitAt = now_();
   VidTracks had = P.tr;
   video_tracks(&P.tr);
   if (P.tr.nsubs != had.nsubs || P.tr.naudio != had.naudio) build_btns();
   if (P.tr.audioFailed > had.audioFailed) app_toast(tr("The audio could not be changed"));
   if (P.tr.subFailed > had.subFailed) app_toast(tr("The subtitles could not be loaded"));
+  if (strcmp(P.told, P.p.w.episodeId) && cavea_untracked(P.p.w.episodeId)) {
+    snprintf(P.told, sizeof P.told, "%s", P.p.w.episodeId);
+    app_toast_for(tr("Cavea won't save your progress: this was removed from your watch history"), 8);
+  }
   if (P.seekT >= 0 && now_() >= P.commitAt) commit_seek();
   if (!intro_is("auto") || P.introBy || offered() || !intro_offered()) { if (!P.introOff || P.inA.v < 0.01f) P.introT = 0; } /* (full until it is gone) */
   else if (!P.pan && P.sty < 0 && (P.introT += dt) >= INTRO_SECS) skip_intro();
@@ -425,7 +476,7 @@ static void tick(float dt) {
     P.left = fmin(P.left, next_secs()); /* (sought to the end while counting) */
   }
   if (st == VID_ENDED && (P.next == NEXT_NONE || (P.next == NEXT_HELD && !P.stay && may_count()))) offer_next(); /* never on to the next one without a count */
-  if (P.next == NEXT_COUNTING && (st == VID_ENDED || (st == VID_PLAYING && P.seekT < 0)) && (P.left -= dt) <= 0) go_next();
+  if (P.next == NEXT_COUNTING && (st == VID_ENDED || (st == VID_PLAYING && !waiting() && P.seekT < 0)) && (P.left -= dt) <= 0) go_next();
   /* the controls stay while paused, or at the end with no offer left; else they go 5 s after the last key */
   if (st == VID_PAUSED || (st == VID_ENDED && P.next != NEXT_COUNTING && P.next != NEXT_HELD)) { if (!P.osd && P.sty < 0) show_osd(); arm_hide(); }
   else if (P.pan) arm_hide();
@@ -441,7 +492,11 @@ static void ring_spin(float cx, float cy, float a) { /* waiting: a quarter of th
   for (int i = 0; i <= 20; i++) { float an = ph - 2.356f + 1.5708f * i / 20; gfx_circle(cx + cosf(an) * 37.5f, cy + sinf(an) * 37.5f, 2.5f, ACC2 | 0xff000000u); }
   gfx_opacity_pop();
 }
-void player_bar(double t, double d, double credits, int f, float knob, const char *seek, float seekA) {
+static void draw_wait(float y, double after) { /* under the ring: a slow connection, once it has turned that long */
+  float a = P.waitAt > 0 && !video_waiting_cdm() ? clampf((float)((now_() - P.waitAt - after) / 0.3), 0, 1) : 0;
+  if (a > 0) text_draw(tr(quality() < q_rows((int[MAX_Q]){ 0 }) ? "Slow connection. If this keeps happening, choose a lower quality" : "Slow connection"), SB_W / 2, y, 25, 500, WHITE_A((int)(190 * a)), 0, 1400, ALIGN_CENTER);
+}
+void player_bar(double t, double d, double loaded, double credits, int f, float knob, const char *seek, float seekA) {
   float L25 = text_line_height(25), top = ROW_TOP - 30 - L25, cy = top + L25 / 2, p = clampf(d > 0 ? (float)(t / d) : 0, 0, 1);
   char c1[16], r[16], c2[20]; ui_fmt_time(t, c1, sizeof c1); ui_fmt_time(d - t, r, sizeof r); snprintf(c2, sizeof c2, "-%s", r);
   float th = f ? 10 : 6, tx = BX + 132 + 20, tw = SB_W - 2 * BX - 2 * (132 + 20), ty = cy - th / 2;
@@ -449,6 +504,7 @@ void player_bar(double t, double d, double credits, int f, float knob, const cha
   if (d > 0) text_draw(c2, SB_W - BX, top, 25, 600, WHITE_A(184), 0, 0, ALIGN_RIGHT);
   gfx_rrect(tx, ty, tw, th, 3, WHITE_A(51));
   if (d > 0 && credits > 0 && credits < d) { float a = (float)(credits / d); gfx_rrect(tx + tw * a, ty, tw * (1 - a), th, 3, WHITE_A(90)); }
+  if (d > 0 && loaded > t) gfx_rrect(tx, ty, tw * clampf((float)(loaded / d), 0, 1), th, 3, WHITE_A(120));
   gfx_rrect_h(tx, ty, tw * p, th, 3, ACC | 0xff000000u, ACC2 | 0xff000000u);
   float kx = tx + roundf(tw * p);
   if (knob > 0.001f) { gfx_opacity_push(knob); gfx_circle(kx, cy, f ? 15 : 9, WHITE_A(255)); gfx_opacity_pop(); }
@@ -511,13 +567,14 @@ static void draw_subs(void) {
 }
 static void draw_ep_row(int i, float x, float y, float w, int f) {
   const CvEpisode *e = &P.p.eps[P.epS + i];
-  float tx = x + 12 + 160 + 22, tw = w - (tx - x) - 20;
+  float tx = x + 12 + 160 + 22, tw = w - (tx - x) - 20; CvLock lock = cavea_lock(e);
   char a[200], b[64] = "", t[24]; uint32_t fg = f ? ACC_FG : WHITE_A(e->soon ? 120 : 255), dim = f ? col_alpha(ACC_FG, 0.8f) : WHITE_A(165);
   ui_card(e->thumb, x + 12, y + 12, 160, 90, 10, 0, e->soon ? 0.5f : 1);
   if (e->progress > 0) ui_progress(x + 12, y + 12, 160, 90, e->progress);
   snprintf(a, sizeof a, "%d.  %s", e->episode, e->name);
   if (P.epS + i == P.p.ep) snprintf(b, sizeof b, tr("Playing now"));
   else if (e->soon) snprintf(b, sizeof b, tr("Not out yet"));
+  else if (lock) snprintf(b, sizeof b, "%s", tr(lock == CV_BUY ? "Buy" : "Subscription"));
   else if (cavea_finished(e)) snprintf(b, sizeof b, tr("Watched"));
   else if (cavea_left(e) > 0) { ui_fmt_time(cavea_left(e), t, sizeof t); snprintf(b, sizeof b, tr("%s left"), t); }
   text_draw(a, tx, y + 22, 27, 700, fg, 0, tw, ALIGN_LEFT);
@@ -532,7 +589,7 @@ static void draw_panel(void) {
   gfx_opacity_push(P.panA.v); gfx_offset_push(40 * (1 - P.panA.v), 0);
   gfx_shadow(b.x, b.y + 10, b.w, b.h, 28, 40, BLACK_A(140));
   gfx_rrect(b.x, b.y, b.w, b.h, 28, RGBA(21, 18, 30, 251)); gfx_ring(b.x, b.y, b.w, b.h, 28, 1, WHITE_A(28));
-  const char *head = P.panShown == PAN_SUBS ? tr("Subtitles") : eps ? tr("Episodes") : tr("Audio");
+  const char *head = P.panShown == PAN_SUBS ? tr("Subtitles") : eps ? tr("Episodes") : P.panShown == PAN_QUAL ? tr("Quality") : tr("Audio");
   float hy = b.y + 30;
   text_draw(head, b.x + 40, hy, 34, 700, WHITE_A(255), 0, 0, ALIGN_LEFT);
   if (eps && P.p.eps[0].season != P.p.eps[P.p.neps - 1].season) { /* ‹ Season 2 ›, its arrows lit where there is another */
@@ -549,7 +606,7 @@ static void draw_panel(void) {
     float y = ly + i * rh; int f = i == P.panIdx;
     if (y + rh < ly + P.panY.v || y > ly + P.panY.v + lh) continue;
     if (eps) { draw_ep_row(i, rx, y, rw, f); continue; }
-    const char *lb = P.panShown == PAN_AUDIO ? ui_lang_name(P.tr.audioLang[i]) : i ? ui_lang_name(P.tr.subLang[i - 1]) : tr("Off");
+    const char *lb = P.panShown == PAN_AUDIO ? ui_lang_name(P.tr.audioLang[i]) : P.panShown == PAN_QUAL ? q_label(i) : i ? ui_lang_name(P.tr.subLang[i - 1]) : tr("Off");
     uint32_t fg = f ? ACC_FG : WHITE_A(255);
     if (P.panShown == PAN_SUBS && i >= pan_langs()) {
       int k = i - pan_langs(); float vw = substyle_value(k, rx + rw - 24, y + rh / 2, f ? ACC_FG : ACC3 | 0xff000000u);
@@ -558,6 +615,10 @@ static void draw_panel(void) {
       continue;
     }
     if (i == on) icon_draw("check", rx + 20, y + (rh - 32) / 2, 32, fg);
+    if (i == on && !i && P.panShown == PAN_QUAL && video_height()) { /* what Auto comes to now */
+      char now[16]; snprintf(now, sizeof now, "%dp", video_height());
+      text_draw(now, rx + rw - 24, y + (rh - text_line_height(24)) / 2, 24, 600, f ? col_alpha(ACC_FG, 0.8f) : WHITE_A(165), 0, 0, ALIGN_RIGHT);
+    }
     text_draw(lb, rx + 68, y + (rh - text_line_height(28)) / 2, 28, 600, fg, 0, rw - 88, ALIGN_LEFT);
   }
   gfx_offset_pop(); gfx_clip_pop();
@@ -579,6 +640,7 @@ static void draw(void) {
     text_draw(P.p.title, W / 2, H / 2 + 50, 30, 700, WHITE_A(220), 0, 1400, ALIGN_CENTER);
     if (video_waiting_cdm())
       text_draw(tr("The TV's copy protection is still starting. This can take a few minutes."), W / 2, H / 2 + 110, 26, 500, WHITE_A(170), 0, 1400, ALIGN_CENTER);
+    draw_wait(H / 2 + 110, SLOW_OPEN);
     return;
   }
 #ifdef SB_MAC
@@ -594,7 +656,7 @@ static void draw(void) {
   }
   if (P.dimT.v > 0.001f) { gfx_opacity_push(P.dimT.v); gfx_rrect_v(0, 0, W, 240, 0, BLACK_A(140), BLACK_A(0)); gfx_opacity_pop(); }
   if (P.pzA.v > 0.001f) gfx_rect(0, 0, W, H, BLACK_A((int)(70 * P.pzA.v)));
-  if (P.bufA.v > 0.001f) ring_spin(W / 2, H / 2 - 22, P.bufA.v);
+  if (P.bufA.v > 0.001f) { ring_spin(W / 2, H / 2 - 22, P.bufA.v); draw_wait(H / 2 + 44, P.shown ? SLOW_AFTER : SLOW_OPEN); }
   draw_subs();
   /* top right: the clock, and when it ends */
   if (P.topR.v > 0.001f) {
@@ -623,7 +685,7 @@ static void draw(void) {
   }
   if (P.barA.v > 0.001f) {
     gfx_opacity_push(P.barA.v); gfx_offset_push(P.osd && P.row == 1 ? nudge_x(&P.nudge) : 0, P.barY.v);
-    player_bar(P.seekT >= 0 ? P.seekT : video_time(), video_duration(), P.p.w.creditsStart, (P.osd && P.row == 1) || P.seekT >= 0, P.knA.v, P.seekTxt, P.skA.v);
+    player_bar(P.seekT >= 0 ? P.seekT : video_time(), video_duration(), video_loaded(), P.p.w.creditsStart, (P.osd && P.row == 1) || P.seekT >= 0, P.knA.v, P.seekTxt, P.skA.v);
     gfx_offset_pop(); gfx_opacity_pop();
   }
   /* the buttons: one accent pill slides under the focused one and its name fades in */

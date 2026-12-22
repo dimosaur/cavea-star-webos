@@ -46,6 +46,345 @@ index 57101c2..1042c83 100644
    if (active_buffer_)
    return active_buffer_;
    else
+diff --git a/src/common/AdaptiveStream.cpp b/src/common/AdaptiveStream.cpp
+index d706890..90d6a23 100644
+--- a/src/common/AdaptiveStream.cpp
++++ b/src/common/AdaptiveStream.cpp
+@@ -74,6 +74,57 @@ void adaptive::AdaptiveStream::Reset()
+   m_isWaitingForSegment = false;
+ }
+ 
++#ifdef TARGET_WEBOS
++// For the app: how far the film is downloaded, in microseconds (the segments come in order).
++namespace
++{
++struct UpTo
++{
++  std::atomic<uint64_t> video{0}, audio{0};
++  std::atomic<uint64_t>& Of(StreamType type) { return type == StreamType::VIDEO ? video : audio; }
++  uint64_t Both() const // the one behind; 0 unknown
++  {
++    const uint64_t v = video, a = audio;
++    return !v || !a ? std::max(v, a) : std::min(v, a);
++  }
++};
++UpTo g_loadedTo;
++std::atomic<double> g_videoSpeed{0}; // bytes/s, the last segment's
++// the segment this thread downloads
++struct Loading
++{
++  const CSegment* segment{nullptr};
++  const CRepresentation* rep{nullptr};
++  StreamType type{StreamType::NOTYPE};
++};
++thread_local Loading t_loading;
++
++bool IsFilm(StreamType type) { return type == StreamType::VIDEO || type == StreamType::AUDIO; }
++void NoteUpTo(StreamType type, const CSegment& s, const CRepresentation* r, double part)
++{
++  if (!IsFilm(type) || s.IsInitialization() || s.m_endPts == NO_PTS_VALUE ||
++      s.startPTS_ == NO_PTS_VALUE || !r || !r->timescale_int_)
++    return;
++  const double us = static_cast<double>(r->timescale_ext_) / r->timescale_int_;
++  g_loadedTo.Of(type) = static_cast<uint64_t>((s.startPTS_ + (s.m_endPts - s.startPTS_) * part) * us);
++}
++} // unnamed namespace
++
++// how far the film is downloaded; forget: before going back
++extern "C" __attribute__((visibility("default"))) uint64_t isa_loaded_to(int forget)
++{
++  if (forget)
++    g_loadedTo.video = g_loadedTo.audio = 0;
++  return g_loadedTo.Both();
++}
++// how much of it the download on this thread has, 0 to 1
++extern "C" __attribute__((visibility("default"))) void isa_loading(double part)
++{
++  if (t_loading.segment)
++    NoteUpTo(t_loading.type, *t_loading.segment, t_loading.rep, part);
++}
++#endif
++
+ bool adaptive::AdaptiveStream::Download(const DownloadInfo& downloadInfo,
+                                         std::vector<uint8_t>& data)
+ {
+@@ -181,7 +232,15 @@ bool adaptive::AdaptiveStream::DownloadImpl(const DownloadInfo& downloadInfo,
+         // Small files are usually subtitles and their download speed are inaccurate
+         // by causing side effects in the average bandwidth so we ignore them.
+         static const size_t minSize{512 * 1024}; // 512 Kbyte
++#ifdef TARGET_WEBOS
++        // (a short segment of a low quality is less than that too, and has to tell when the connection is better)
++        const bool isVideo = t_loading.segment && t_loading.type == StreamType::VIDEO;
++        if (isVideo)
++          g_videoSpeed = downloadSpeed;
++        if (totalBytesRead > minSize || (isVideo && totalBytesRead > 64 * 1024))
++#else
+         if (totalBytesRead > minSize)
++#endif
+           m_tree->GetRepChooser()->SetDownloadSpeed(downloadSpeed);
+ 
+         LOG::Log(LOGDEBUG,
+@@ -363,6 +422,10 @@ void adaptive::AdaptiveStream::worker()
+       }
+ 
+       downloadInfo.m_segmentBuffer->ChangeState(BufferState::DOWNLOADING);
++#ifdef TARGET_WEBOS
++      t_loading = {&downloadInfo.m_segmentBuffer->segment, downloadInfo.m_segmentBuffer->rep,
++                   current_adp_->GetStreamType()};
++#endif
+ 
+       //! @todo: for live content we should calculate max attempts and sleep timing
+       //! based on segment duration / playlist updates timing
+@@ -389,6 +452,12 @@ void adaptive::AdaptiveStream::worker()
+                  downloadAttempts);
+       }
+ 
++#ifdef TARGET_WEBOS
++      t_loading = {};
++      if (isSegmentDownloaded)
++        NoteUpTo(current_adp_->GetStreamType(), downloadInfo.m_segmentBuffer->segment,
++                 downloadInfo.m_segmentBuffer->rep, 1);
++#endif
+       m_segBuffers.NotifyDownloadCompleted();
+       downloadInfo.m_segmentBuffer->ChangeState(isSegmentDownloaded ? BufferState::DOWNLOADED
+                                                                     : BufferState::INVALID);
+@@ -907,6 +976,10 @@ bool adaptive::AdaptiveStream::ensureSegment()
+         queueSegment = lastSegBuff.rep->Timeline().GetNext(lastSegBuff.segment);
+       }
+ 
++#ifdef TARGET_WEBOS
++      m_segBuffers.SetFast(current_adp_->GetStreamType() != StreamType::VIDEO ||
++                           g_videoSpeed * 8 > 2.0 * newRep->GetBandwidth());
++#endif
+       // Add to the buffers queue the next segment(s)
+       //! @TODO: investigate to live delay it should not put in download not fully available segments
+       while (queueSegment && !m_segBuffers.IsBufferFull())
+diff --git a/src/common/ChooserDefault.cpp b/src/common/ChooserDefault.cpp
+index 60e89e3..e4b64a0 100644
+--- a/src/common/ChooserDefault.cpp
++++ b/src/common/ChooserDefault.cpp
+@@ -18,6 +18,9 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <atomic>
++#include <mutex>
++#include <vector>
+ #include <numeric>
+ #include <string_view>
+ 
+@@ -29,8 +32,38 @@ namespace
+ 
+ constexpr const long long SCREEN_RES_REFRESH_SECS = 10;
+ 
++#ifdef TARGET_WEBOS
++// The picture's lines as people name its quality: those of a 16:9 frame as wide (1920x800 is 1080p).
++int Lines(const CRepresentation& r)
++{
++  return std::max(r.GetHeight(), (r.GetWidth() * 9 + 8) / 16);
++}
++std::mutex g_linesMu;
++std::vector<int> g_lines; // the video's qualities, highest first
++std::atomic<bool> g_fixed{false}; // the screen's lines whatever the connection
++#endif
++
+ } // unnamed namespace
+ 
++#ifdef TARGET_WEBOS
++// For the app: the video's qualities, highest first; how many
++extern "C" __attribute__((visibility("default"))) int isa_video_lines(int* out, int max)
++{
++  std::lock_guard<std::mutex> lock(g_linesMu);
++  int n = 0;
++  for (; n < max && n < static_cast<int>(g_lines.size()); ++n)
++    out[n] = g_lines[n];
++  return n;
++}
++// For the app, before the stream opens: a quality chosen by the user, kept whatever the connection carries
++extern "C" __attribute__((visibility("default"))) void isa_fixed_quality(int on)
++{
++  g_fixed = on != 0;
++  std::lock_guard<std::mutex> lock(g_linesMu);
++  g_lines.clear(); // the film before's
++}
++#endif
++
+ CRepresentationChooserDefault::CRepresentationChooserDefault()
+ {
+   LOG::Log(LOGDEBUG, "[Repr. chooser] Type: Default");
+@@ -173,6 +206,13 @@ void CRepresentationChooserDefault::SetDownloadSpeed(const double speed)
+     double avgSpeedBytes{
+         std::accumulate(m_downloadSpeedChron.begin(), m_downloadSpeedChron.end(), 0.0) /
+         m_downloadSpeedChron.size()};
++#ifdef TARGET_WEBOS
++    // A connection grown slow shows in the last two long before the average tells.
++    const size_t n{m_downloadSpeedChron.size()};
++    if (n >= 2)
++      avgSpeedBytes =
++          std::min(avgSpeedBytes, (m_downloadSpeedChron[n - 1] + m_downloadSpeedChron[n - 2]) / 2);
++#endif
+     m_bandwidthCurrent = static_cast<uint32_t>(avgSpeedBytes * 8);
+   }
+ 
+@@ -205,10 +245,49 @@ PLAYLIST::CRepresentation* CRepresentationChooserDefault::GetNextRepresentation(
+   CRepresentation* nextRep{nullptr};
+   int bestScore{-1};
+ 
++#ifdef TARGET_WEBOS
++  // The screen's lines are the most the app asks for: none above while one fits, as the nearest could be.
++  bool fits{false};
++  if (isVideoStreamType)
++  {
++    std::vector<int> lines;
++    for (auto& rep : adp->GetRepresentations())
++      if (rep->isPlayable)
++      {
++        lines.push_back(Lines(*rep));
++        fits = fits || lines.back() <= m_screenHeight;
++      }
++    std::sort(lines.rbegin(), lines.rend());
++    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
++    std::lock_guard<std::mutex> lock(g_linesMu);
++    g_lines = lines;
++  }
++  if (isVideoStreamType && g_fixed)
++  {
++    for (auto& rep : adp->GetRepresentations())
++    {
++      if (!rep->isPlayable || (fits && Lines(*rep) > m_screenHeight))
++        continue;
++      if (!nextRep || (fits ? Lines(*rep) > Lines(*nextRep) : Lines(*rep) < Lines(*nextRep)) ||
++          (Lines(*rep) == Lines(*nextRep) && rep->GetBandwidth() < nextRep->GetBandwidth()))
++        nextRep = rep.get();
++    }
++    if (nextRep)
++    {
++      if (currentRep)
++        LogDetails(currentRep, nextRep);
++      return nextRep;
++    }
++  }
++#endif
+   for (auto& rep : adp->GetRepresentations())
+   {
+     if (!rep->isPlayable)
+       continue;
++#ifdef TARGET_WEBOS
++    if (fits && Lines(*rep) > m_screenHeight)
++      continue;
++#endif
+ 
+     int score{std::abs(rep->GetWidth() * rep->GetHeight() - m_screenWidth * m_screenHeight)};
+ 
+diff --git a/src/common/SegmentBuffer.cpp b/src/common/SegmentBuffer.cpp
+index c5ce8de..194a114 100644
+--- a/src/common/SegmentBuffer.cpp
++++ b/src/common/SegmentBuffer.cpp
+@@ -10,10 +10,45 @@
+ 
+ #include "utils/log.h"
+ 
++#include <cstdio>
+ #include <cstring>
+ 
+ using namespace ADP;
+ 
++#ifdef TARGET_WEBOS
++namespace
++{
++constexpr double AHEAD_MAX = 300; // s
++constexpr size_t MB = 1024 * 1024;
++// webOS calls memory low at 250 MB (its public reference), and closes apps further down.
++constexpr size_t LEAVE_FREE = 300 * MB;
++
++// The memory the TV can still give, in bytes; 0 unknown.
++size_t MemoryAvailable()
++{
++  unsigned long kb{0};
++  if (FILE* f = std::fopen("/proc/meminfo", "r"))
++  {
++    char line[128];
++    while (std::fgets(line, sizeof line, f) && std::sscanf(line, "MemAvailable: %lu", &kb) != 1)
++    {
++    }
++    std::fclose(f);
++  }
++  return static_cast<size_t>(kb) * 1024;
++}
++
++// Whether `held` bytes are all the TV has to spare now: a quarter of what would be free without them.
++bool MemoryFull(size_t held)
++{
++  const size_t available = MemoryAvailable();
++  if (!available)
++    return held >= 64 * MB;
++  return available < LEAVE_FREE || held >= available / 3;
++}
++} // namespace
++#endif
++
+ void ADP::SegmentBuffer::ChangeState(BufferState state)
+ {
+   std::lock_guard<std::mutex> lock(m_rwMutex);
+@@ -168,7 +203,34 @@ const bool ADP::CSegmentBuffers::IsEmpty() const
+ bool ADP::CSegmentBuffers::IsBufferFull() const
+ {
+   std::lock_guard<std::mutex> lock(m_mutex);
++#ifdef TARGET_WEBOS
++  // As much as the memory allows; m_maxSize segments always, as without this. Of them only a few seconds still to be
++  // downloaded: the quality of a segment is chosen as it is queued, and has to follow the connection.
++  size_t waiting{0}, bytes{0};
++  double seconds{0}, waitingSeconds{0};
++  for (const SegmentBuffer& b : m_buffers)
++  {
++    bytes += b.BufferSize();
++    if (b.segment.IsInitialization())
++      continue;
++    double length{0};
++    if (b.segment.m_endPts != PLAYLIST::NO_PTS_VALUE &&
++        b.segment.startPTS_ != PLAYLIST::NO_PTS_VALUE && b.rep && b.rep->timescale_int_ > 0)
++      length = static_cast<double>(b.segment.m_endPts - b.segment.startPTS_) *
++               b.rep->timescale_ext_ / b.rep->timescale_int_ / 1e6;
++    seconds += length;
++    if (b.State() != BufferState::DOWNLOADED)
++    {
++      ++waiting;
++      waitingSeconds += length;
++    }
++  }
++  if (waitingSeconds > 0 ? waiting >= 2 && waitingSeconds >= (m_fast ? 30 : 12) : waiting >= m_maxSize)
++    return true;
++  return m_buffers.size() >= m_maxSize && (seconds >= AHEAD_MAX || MemoryFull(bytes));
++#else
+   return m_buffers.size() >= m_maxSize;
++#endif
+ }
+ 
+ void ADP::CSegmentBuffers::WaitForSegment()
+diff --git a/src/common/SegmentBuffer.h b/src/common/SegmentBuffer.h
+index fcdaae7..c9cb3ab 100644
+--- a/src/common/SegmentBuffer.h
++++ b/src/common/SegmentBuffer.h
+@@ -134,6 +134,11 @@ public:
+   */
+   void SetMaxSize(size_t size);
+ 
++ /*!
++  * \brief webOS: whether the connection carries far more than the stream, so more segments can be queued at once.
++  */
++  void SetFast(bool fast) { m_fast = fast; }
++
+  /*!
+   * \brief Get the current number of elements contained in the segment buffers container.
+   */
+@@ -192,6 +197,7 @@ private:
+   std::condition_variable m_cvWaitSegment;
+   std::deque<SegmentBuffer> m_buffers;
+   size_t m_maxSize{10};
++  bool m_fast{false};
+   size_t m_downloadIndex{0};
+   bool m_forceUnlock{false};
+ };
 diff --git a/src/decrypters/widevine/WVCencSingleSampleDecrypter.cpp b/src/decrypters/widevine/WVCencSingleSampleDecrypter.cpp
 index 80c1c0d..0bf7669 100644
 --- a/src/decrypters/widevine/WVCencSingleSampleDecrypter.cpp

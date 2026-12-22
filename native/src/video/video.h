@@ -16,6 +16,7 @@ typedef struct {
   double start;         /* seconds */
   /* languages ("ka", "en"): the audio to start with (one not there: Georgian, else the first), the subtitles ("" none) */
   const char *audio, *subs;
+  int maxHeight;        /* the quality chosen (1080, 720...): the film's nearest at most, kept; 0 Auto, as the connection carries */
 } VidSource;
 #define VID_MAX_TRACKS 8
 typedef struct {
@@ -36,6 +37,10 @@ void video_set_sub(int i);        /* -1 none */
 void video_sub_text(char *out, size_t cap, double delay); /* the subtitles to show now, "" none; delay: seconds later than their times */
 double video_time(void);
 double video_duration(void); /* 0 while unknown */
+double video_loaded(void);    /* downloaded up to here, 0 while unknown */
+int video_starved(void);      /* playing, but nothing is left to show: it goes on as soon as more is downloaded */
+int video_height(void);      /* the picture's lines now (as its quality is named: 1920x800 is 1080), 0 while unknown */
+int video_lines(int *out, int max); /* the film's qualities in lines, highest first: how many, 0 while unknown */
 VidState video_state(void);
 const char *video_error(void);
 int video_waiting_cdm(void); /* loading, held up by the TV's copy protection still starting */

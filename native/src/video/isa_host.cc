@@ -201,10 +201,16 @@ size_t CurlHeader(char* ptr, size_t size, size_t n, void* user)
 }
 
 const std::atomic<bool>* g_abort = nullptr;
+uint64_t (*g_loadedTo)(int forget) = nullptr; // isa-webos26.patch's own, as the ones below
+void (*g_loading)(double part) = nullptr;
+int (*g_videoLines)(int* out, int max) = nullptr;
+void (*g_fixedQuality)(int on) = nullptr;
 std::atomic<bool> g_refused{false};     // the add-on reported an error the user should see
 std::atomic<bool> g_cdmNotReady{false}; // the TV's CDM did not start
-int CurlProgress(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+int CurlProgress(void*, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t)
 {
+  if (g_loading && total > 0)
+    g_loading(static_cast<double>(now) / total);
   // without the CDM this open is lost: the rest of it must not take its time
   return (g_abort && g_abort->load()) || g_cdmNotReady ? 1 : 0;
 }
@@ -1034,6 +1040,7 @@ KODI_HANDLE TransferStream(KODI_HANDLE handle, int streamId, INPUTSTREAM_INFO* i
 } // namespace
 
 void IsaSetAbortFlag(const std::atomic<bool>* flag) { g_abort = flag; }
+int IsaVideoLines(int* out, int max) { return g_videoLines ? g_videoLines(out, max) : 0; }
 
 IsaHost::~IsaHost()
 {
@@ -1064,6 +1071,11 @@ bool IsaHost::Load(const std::string& addonDir, const std::string& userDir)
     Log("ADDON_Create missing");
     return false;
   }
+  g_loadedTo = reinterpret_cast<uint64_t (*)(int)>(dlsym(m_lib, "isa_loaded_to"));
+  g_loading = reinterpret_cast<void (*)(double)>(dlsym(m_lib, "isa_loading"));
+  g_videoLines = reinterpret_cast<int (*)(int*, int)>(dlsym(m_lib, "isa_video_lines"));
+  g_fixedQuality = reinterpret_cast<void (*)(int)>(dlsym(m_lib, "isa_fixed_quality"));
+  ForgetLoaded();
   Log("ADDON_Create");
   ADDON_STATUS status = create(&g_iface);
   if (status == ADDON_STATUS_OK && g_toAddon.create)
@@ -1087,7 +1099,8 @@ bool IsaHost::Load(const std::string& addonDir, const std::string& userDir)
 bool IsaHost::Open(const std::string& url,
                    const std::string& mimeType,
                    const std::map<std::string, std::string>& props,
-                   const std::string& audioLang)
+                   const std::string& audioLang,
+                   int maxHeight)
 {
   INPUTSTREAM_PROPERTY p{};
   p.m_strURL = url.c_str();
@@ -1103,8 +1116,12 @@ bool IsaHost::Open(const std::string& url,
   p.m_libFolder = g_addonDir.c_str();
   p.m_profileFolder = g_userDir.c_str();
 
+  // the add-on takes no picture larger than the screen
+  const unsigned int h = maxHeight > 0 ? maxHeight : 1080, w = h * 16 / 9;
+  if (g_fixedQuality) // (one the user chose stays, as on the website: Auto follows the connection)
+    g_fixedQuality(maxHeight > 0);
   if (g_isToAddon.set_video_resolution)
-    g_isToAddon.set_video_resolution(&g_inputstream, 1920, 1080, 1920, 1080);
+    g_isToAddon.set_video_resolution(&g_inputstream, w, h, w, h);
   Log("open");
   if (!g_isToAddon.open(&g_inputstream, &p))
   {
@@ -1162,6 +1179,12 @@ bool IsaHost::Open(const std::string& url,
   }
   RefreshStreams();
   return haveVideo;
+}
+
+void IsaHost::ReopenStreams()
+{
+  for (const IsaStream& s : m_streams)
+    g_isToAddon.open_stream(&g_inputstream, s.id);
 }
 
 // The crypto session and codec data are only known once a stream is open, and change with the
@@ -1241,6 +1264,13 @@ void IsaHost::Free(DEMUX_PACKET* p)
 int IsaHost::TotalTimeMs()
 {
   return m_opened && g_isToAddon.get_total_time ? g_isToAddon.get_total_time(&g_inputstream) : 0;
+}
+
+double IsaHost::LoadedTo() const { return g_loadedTo ? g_loadedTo(0) / 1e6 : 0; }
+void IsaHost::ForgetLoaded()
+{
+  if (g_loadedTo)
+    g_loadedTo(1);
 }
 
 bool IsaHost::SeekTime(double seconds)

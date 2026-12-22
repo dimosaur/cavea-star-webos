@@ -19,6 +19,7 @@ void screens_init(void); /* registers every screen and opens the first */
 Screen *home_screen(void);
 Screen *films_screen(void);
 Screen *series_screen(void);
+Screen *watchlist_screen(void);
 Screen *title_screen(void);  /* params: a CvTitle (an episodeId in it: that episode plays at once) */
 Screen *player_screen(void); /* params: a PlayerParams */
 void player_next_failed(void); /* the episode asked for could not be opened: this one goes on */
@@ -30,7 +31,7 @@ Screen *studio_screen(void); /* params: an int, ST_HOME or ST_PLAYER (studio.h) 
 /* the player's own pieces, for Player Studio */
 float player_pill_w(const char *label, const char *icon);
 void player_pill(const char *label, const char *icon, float x, float y, int focus, float fill);
-void player_bar(double at, double length, double credits, int focus, float knob, const char *seek, float seekA);
+void player_bar(double at, double length, double loaded, double credits, int focus, float knob, const char *seek, float seekA);
 void player_clock(double left); /* the time, and when it ends (left 0: not known) */
 int player_seek_step(void);
 void player_seek_text(double by, char *out, size_t cap); /* "+10s" */

@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include "core/anim.h"
 
-typedef enum { SCR_LOGIN = 0, SCR_HOME, SCR_FILMS, SCR_SERIES, SCR_TITLE, SCR_PLAYER, SCR_SEARCH, SCR_SETTINGS, SCR_WHO, SCR_STUDIO, SCR_N } Scr;
+typedef enum { SCR_LOGIN = 0, SCR_HOME, SCR_FILMS, SCR_SERIES, SCR_WATCHLIST, SCR_TITLE, SCR_PLAYER, SCR_SEARCH, SCR_SETTINGS, SCR_WHO, SCR_STUDIO, SCR_N } Scr;
 typedef struct {
   void (*enter)(const void *params); /* params: the screen's own struct, copied by the screen if kept */
   void (*leave)(void);
@@ -67,4 +67,5 @@ void accent_apply(void);
 
 /* a short message at the bottom of the screen */
 void app_toast(const char *msg);
+void app_toast_for(const char *msg, float secs); /* a longer one to read */
 #endif

@@ -24,7 +24,7 @@ void ui_hero(const CvTitle *t, float x, float y, int px, int lines, int imdb);
 void ui_logo(float x, float y, float h);
 void ui_spinner(float cx, float cy, float r, float alpha);
 void ui_fmt_time(double sec, char *out, int cap);
-/* a title's access as a pill ("AVOD" Free, "SVOD" Subscription, "EST" Buy or Owned): its width, 0 for none */
+/* a title's access as a pill ("AVOD" Free, "SVOD" Subscription, or Included with a paid plan, "EST" Buy or Owned): its width, 0 for none */
 float ui_access_badge(const char *access, int bought, float x, float y, float h, float alpha);
 void ui_progress(float x, float y, float w, float h, float k); /* watched, along a card's bottom */
 /* the pointer resting at a row's left or right edge scrolls it that way. Asked each tick: row = the one it is over (-1

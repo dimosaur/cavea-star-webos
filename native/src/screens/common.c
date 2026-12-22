@@ -123,8 +123,9 @@ void ui_fmt_time(double sec, char *out, int cap) {
 float ui_access_badge(const char *access, int bought, float x, float y, float h, float alpha) {
   const char *l; uint32_t c;
   if (!strcmp(access, "AVOD")) { l = tr("Free"); c = RGB(28, 140, 84); }
-  else if (!strcmp(access, "SVOD")) { l = tr("Subscription"); c = ACC | 0xff000000u; }
-  else if (!strcmp(access, "EST")) { l = bought ? tr("Owned") : tr("Buy"); c = RGB(196, 118, 20); }
+  else if (bought) { l = tr("Owned"); c = RGB(196, 118, 20); }
+  else if (!strcmp(access, "SVOD")) { int in = cavea_subscribed() == 1; l = tr(in ? "Included" : "Subscription"); c = in ? RGB(36, 104, 168) : ACC | 0xff000000u; }
+  else if (!strcmp(access, "EST")) { l = tr("Buy"); c = RGB(196, 118, 20); }
   else return 0;
   int px = (int)(h * 0.56f); float w = text_width(l, px, 700, 0) + h * 0.8f;
   gfx_rrect(x, y, w, h, h / 2, col_alpha(c, 0.92f * alpha));

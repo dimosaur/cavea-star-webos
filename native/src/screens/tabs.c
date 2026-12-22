@@ -27,12 +27,14 @@
 #define FACE 46.0f
 #define SC 84.0f /* the pictures under the bar */
 #define SG 34.0f
+#define LIST_EVERY 300 /* s; whether the watchlist has something: asked again (the website changes it too) */
+#define LIST_RETRY 15
 #define WAIT 0.15f /* on the way past a tab: its page is not opened */
-enum { T_SETTINGS, T_SEARCH, T_FILMS, T_HOME, T_SERIES, T_WHO, T_N };
+enum { T_SETTINGS, T_SEARCH, T_FILMS, T_HOME, T_SERIES, T_LIST, T_WHO, T_N };
 
 static struct {
   int on, idx, want /* the page about to open, -1 none */;
-  double at;
+  double at, listAt /* the watchlist asked about next */; unsigned listOf; /* and whose it was */
   float x[T_N], w[T_N], clockX; char clock[16]; int face;
   Tween px, pw, pill, lit;
   float stretch, lastX;
@@ -43,13 +45,15 @@ static struct {
   struct { float x, y, d; Timer1 t; } fly; /* a picture on its way to the bar */
 } B = { .idx = T_HOME, .want = -1 };
 
-static int is_tab(int i) { return i >= T_FILMS && i <= T_SERIES; }
-static Scr scr_of(int i) { return i == T_FILMS ? SCR_FILMS : i == T_SERIES ? SCR_SERIES : i == T_SEARCH ? SCR_SEARCH : i == T_SETTINGS ? SCR_SETTINGS : SCR_HOME; }
+static int listed(void) { return cavea_watchlist_any(); } /* an empty watchlist has no tab */
+static int last_tab(void) { return listed() ? T_LIST : T_SERIES; }
+static int is_tab(int i) { return i >= T_FILMS && i <= T_LIST; }
+static Scr scr_of(int i) { return i == T_FILMS ? SCR_FILMS : i == T_SERIES ? SCR_SERIES : i == T_LIST ? SCR_WATCHLIST : i == T_SEARCH ? SCR_SEARCH : i == T_SETTINGS ? SCR_SETTINGS : SCR_HOME; }
 static int page(void) {
   Scr s = app_screen();
-  return s == SCR_FILMS ? T_FILMS : s == SCR_SERIES ? T_SERIES : s == SCR_SEARCH ? T_SEARCH : s == SCR_SETTINGS ? T_SETTINGS : T_HOME;
+  return s == SCR_FILMS ? T_FILMS : s == SCR_SERIES ? T_SERIES : s == SCR_WATCHLIST ? T_LIST : s == SCR_SEARCH ? T_SEARCH : s == SCR_SETTINGS ? T_SETTINGS : T_HOME;
 }
-static const char *label(int i) { return i == T_FILMS ? tr("Films") : i == T_HOME ? tr("Home") : tr_as("tab:Series", "Series"); }
+static const char *label(int i) { return i == T_FILMS ? tr("Films") : i == T_HOME ? tr("Home") : i == T_LIST ? tr("Watchlist") : tr_as("tab:Series", "Series"); }
 static const char *who(void) { return !cavea_signed_in() ? tr("Sign in") : cavea_user_name()[0] ? cavea_user_name() : tr("Account"); }
 
 int tabs_on(void) { return B.on; }
@@ -75,7 +79,7 @@ static void chosen(int ok, const char *err, void *ud) {
   (void)ud; B.st.wait = 0;
   if (!ok) { app_toast(tr(err)); return; }
   if (B.st.open) { tabs_fly(strip_x(B.st.sel), STRIP_Y, SC * 1.12f); B.st.open = 0; tween_set(&B.st.in, 0); }
-  char m[128]; snprintf(m, sizeof m, tr("Watching as %s"), cavea_user_name()); app_toast(m);
+  char m[256]; snprintf(m, sizeof m, tr("Watching as %s"), cavea_user_name()); app_toast(m);
 }
 static void who_ok(void) {
   int n; const CvProfile *p = cavea_profiles(&n);
@@ -102,6 +106,7 @@ int tabs_key(int k) {
   switch (k) {
   case K_LEFT: case K_RIGHT: {
     int i = B.idx + (k == K_RIGHT ? 1 : -1);
+    if (i == T_LIST && !listed()) i += k == K_RIGHT ? 1 : -1;
     if (i < 0 || i >= T_N) { nudge_start(&B.nudge, k); return 1; }
     B.idx = i; B.want = is_tab(i) && i != page() ? i : -1; B.at = app_now() + WAIT;
     return 1;
@@ -123,7 +128,18 @@ static void ptr_strip(int i, int u) { (void)u; if (!B.st.wait) B.st.sel = i; }
 static void ptr_none(int a, int u) { (void)a; (void)u; }
 static void ptr_close(int a, int u) { (void)a; (void)u; if (!B.st.wait) strip_close(); }
 
+static void list_checked(int ok, const char *err, void *ud) { (void)err; (void)ud; B.listAt = app_now() + (ok ? LIST_EVERY : LIST_RETRY); }
+static void list_tick(void) {
+  if (cavea_signed_in() && cavea_profile_id()[0] && (B.listOf != cavea_profile_serial() || app_now() >= B.listAt)) {
+    B.listOf = cavea_profile_serial(); B.listAt = app_now() + LIST_EVERY; cavea_watchlist_check(list_checked, NULL);
+  }
+  if (listed()) return;
+  if (B.want == T_LIST) B.want = -1;
+  if (page() == T_LIST) open_page(T_HOME); /* (emptied while it showed) */
+  if (B.idx == T_LIST) B.idx = page();
+}
 void tabs_tick(float dt) {
+  list_tick();
   if (B.want >= 0 && app_now() >= B.at) flush();
   nudge_tick(&B.nudge, dt); timer_tick(&B.in, dt); timer_tick(&B.fly.t, dt); tween_tick(&B.st.in, dt);
   for (int i = 0; i <= B.st.n; i++) spring_step(&B.st.g[i], B.st.open && i == B.st.sel ? 1.14f : 1, dt);
@@ -137,10 +153,6 @@ void tabs_page_push(void) {
 void tabs_page_pop(void) { gfx_opacity_pop(); gfx_offset_pop(); }
 
 static void layout(void) {
-  float tot = 0;
-  for (int i = T_FILMS; i <= T_SERIES; i++) { B.w[i] = text_width(label(i), PX, 700, 0) + 68; tot += B.w[i] + (i > T_FILMS ? 8 : 0); }
-  float x = (SB_W - tot) / 2;
-  for (int i = T_FILMS; i <= T_SERIES; i++) { B.x[i] = x; x += B.w[i] + 8; }
   for (int i = T_SETTINGS; i <= T_SEARCH; i++) { B.x[i] = EDGE + 3 + i * ICON_W; B.w[i] = ICON_W; }
   time_t now = time(NULL); ui_clock(now, B.clock, sizeof B.clock);
   char wide[16]; snprintf(wide, sizeof wide, "%s", B.clock); for (char *c = wide; *c; c++) if (*c >= '0' && *c <= '9') *c = '0'; /* (the same width all hour) */
@@ -148,6 +160,10 @@ static void layout(void) {
   B.face = prof_now() != NULL;
   B.w[T_WHO] = fminf(text_width(who(), 28, 700, 0), NAME_MAX) + (B.face ? 9 + FACE + 12 + 24 : 52);
   B.x[T_WHO] = B.clockX - 22 - B.w[T_WHO];
+  int last = last_tab(); float tot = 8 * (last - T_FILMS);
+  for (int i = T_FILMS; i <= last; i++) { B.w[i] = text_width(label(i), PX, 700, 0) + 68; tot += B.w[i]; }
+  float x = fminf((SB_W - tot) / 2, B.x[T_WHO] - 3 - 24 - 8 - tot); /* in the middle, but clear of a long name */
+  for (int i = T_FILMS; i <= last; i++) { B.x[i] = x; x += B.w[i] + 8; }
 }
 static void hairline(float x) { gfx_rrect(x - 0.75f, CY - 14, 1.5f, 28, 0.75f, WHITE_A(56)); }
 static int bare; /* for a small Home: its tabs left out, nothing focused, nothing moving */
@@ -159,7 +175,7 @@ void tabs_draw(void) {
   if (!bare) tween_to(&B.lit, B.on ? 1 : 0, 0.3f, EASE_CSS_EASE);
   float lit = 0.85f + 0.3f * B.lit.v, whoX = B.x[T_WHO] - 3;
   ui_glass(EDGE, CY - SIDE_H / 2, 2 * ICON_W + 6, SIDE_H, SIDE_H / 2, lit, 1);
-  if (!bare) ui_glass(B.x[T_FILMS] - 8, CY - CAP_H / 2, B.x[T_SERIES] + B.w[T_SERIES] + 8 - (B.x[T_FILMS] - 8), CAP_H, CAP_H / 2, lit, 0);
+  if (!bare) ui_glass(B.x[T_FILMS] - 8, CY - CAP_H / 2, B.x[last_tab()] + B.w[last_tab()] + 8 - (B.x[T_FILMS] - 8), CAP_H, CAP_H / 2, lit, 0);
   ui_glass(whoX, CY - SIDE_H / 2, SB_W - EDGE - whoX, SIDE_H, SIDE_H / 2, lit, 2);
   hairline(B.x[T_SEARCH]); hairline(B.clockX - 16);
   if (!B.on && !bare) { /* the page shown, the focus elsewhere: a softer piece of glass */
@@ -175,7 +191,7 @@ void tabs_draw(void) {
     lglass_accent(B.px.v + B.pw.v / 2 - sw / 2 + nx, CY - sh / 2 + ny, sw, sh, sh / 2, B.pill.v);
   }
   for (int i = 0; i < T_N; i++) {
-    if (bare && is_tab(i)) continue;
+    if ((bare && is_tab(i)) || (i == T_LIST && !listed())) continue;
     int on = i == f || (!B.on && !bare && i == p); float dx = i == f ? nx : 0, dy = i == f ? ny : 0, cx = B.x[i] + B.w[i] / 2 + dx;
     if (i <= T_SEARCH) icon_draw(i == T_SEARCH ? "nav_search" : "nav_set", cx - 16, CY - 16 + dy, 32, WHITE_A(on ? 255 : 205));
     else if (i == T_WHO) {

@@ -15,6 +15,7 @@ extern "C" {
 #include "platform/plat.h"
 }
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -35,10 +36,18 @@ std::atomic<int> g_state{VID_IDLE};
 std::atomic<double> g_seekTo{-1};
 std::atomic<int> g_pauseReq{-1}; // 1 pause, 0 play
 std::atomic<double> g_pos{0}, g_dur{0};
+std::atomic<double> g_loaded{0};
+std::atomic<int> g_height{0};
+using Clock = std::chrono::steady_clock;
+std::atomic<Clock::time_point> g_wetAt{Clock::time_point{}}; // the last time there was enough to play
+// as people name a quality: the lines of a 16:9 frame as wide (1920x800 is 1080p)
+int Lines(const IsaStream& v) { return std::max<int>(v.height, (v.width * 9 + 8) / 16); }
 std::atomic<bool> g_cdmWait{false}; // the TV's CDM is not up yet, being tried again
 // The CDM can refuse to start for a while, then be fine (seen once on webOS 26: 90 s or more, about 10 s a try).
 constexpr std::chrono::minutes CDM_PATIENCE{4};
 constexpr std::chrono::seconds LOST_EVERY{3}, LOST_MAX{60}; // a lost connection, tried again
+constexpr std::chrono::milliseconds DRY_AFTER{700}; // the film plays faster than it downloads
+constexpr double DRY_LEFT = 0.3; // s
 constexpr double END_MARGIN = 30; // s; the film's own packets can stop a little before its duration
 std::atomic<int> g_audioReq{-1};
 std::atomic<bool> g_subReq{false}; // g_tracks.sub changed
@@ -62,6 +71,7 @@ struct Source
   std::string manifest, license, headers;
   double start = 0;
   std::string audio, subs;
+  int maxHeight = 0;
 };
 
 std::unique_ptr<IsaHost> OpenStream(const Source& src)
@@ -77,7 +87,8 @@ std::unique_ptr<IsaHost> OpenStream(const Source& src)
   {
     auto isa = std::make_unique<IsaHost>();
     const bool open = isa->Load(g_appDir + "/isa", plat_data_dir()) &&
-                      isa->Open(src.manifest, "application/dash+xml", props, src.audio);
+                      isa->Open(src.manifest, "application/dash+xml", props, src.audio,
+                                src.maxHeight);
     if (!isa->CdmNotReady())
     {
       g_cdmWait = false;
@@ -148,6 +159,8 @@ Vtt* ReadSubtitle(IsaHost& isa, int id, std::deque<DEMUX_PACKET*>& queue)
     }
     else
     {
+      if (p->iStreamId == DEMUX_SPECIALID_STREAMCHANGE)
+        isa.ReopenStreams();
       queue.push_back(p);
       ++film;
     }
@@ -203,6 +216,7 @@ void Run(Source src)
     Fail("no video in the stream");
     return;
   }
+  g_height = Lines(*video);
   ListTracks(isa, audio ? audio->id : -1, src.subs);
   g_dur = isa.TotalTimeMs() / 1000.0;
   if (g_dur > 0 && src.start > g_dur - 1)
@@ -233,7 +247,6 @@ void Run(Source src)
       IsaHost::Free(p);
     queue.clear();
   };
-  using Clock = std::chrono::steady_clock;
   bool paused = false, eos = false, pauseAgain = false;
   double stillAt = -1; // with nothing left to feed: the position, and since when it stands there
   auto stillSince = Clock::now();
@@ -260,6 +273,7 @@ void Run(Source src)
     }
     if (!lost && g_seekTo < 0 && g_audioReq < 0 && g_subReq.exchange(false))
       LoadSubtitle(isa, queue);
+    g_loaded = isa.LoadedTo();
     const double at = player->PositionSeconds();
     if (!eos || paused || at != stillAt)
     {
@@ -320,7 +334,10 @@ void Run(Source src)
       }
       else
         player->Flush();
+      if (seek < fedTo)
+        isa.ForgetLoaded();
       fedTo = seek;
+      g_wetAt = Clock::now(); // (SeekTime waits for the first download)
       const bool moved = isa.SeekTime(seek);
       if (eos && !paused && !reload)
         player->Play(); // (it stopped at the end)
@@ -371,9 +388,14 @@ void Run(Source src)
 
     if (eos || !player->Loaded())
     {
+      if (!lost || Clock::now() - stillSince < DRY_AFTER)
+        g_wetAt = Clock::now();
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
       continue;
     }
+    const double pos = player->PositionSeconds();
+    if (g_state != VID_PLAYING || (pos > 0 && fedTo - pos > DRY_LEFT))
+      g_wetAt = Clock::now();
     if (!pending)
     {
       if (queue.empty())
@@ -394,7 +416,9 @@ void Run(Source src)
       }
       if (pending->iStreamId == DEMUX_SPECIALID_STREAMCHANGE)
       {
+        isa.ReopenStreams(); // (again, where LoadSubtitle did: nothing happens)
         isa.RefreshStreams();
+        g_height = Lines(*video);
         player->VideoChanged();
       }
       const bool known = (video && pending->iStreamId == video->id) ||
@@ -491,7 +515,8 @@ void video_unload(void)
   g_stop = false;
   g_cdmWait = false;
   g_state = VID_IDLE;
-  g_pos = g_dur = 0;
+  g_pos = g_dur = g_loaded = 0;
+  g_height = 0;
   std::lock_guard<std::mutex> l(g_trackMu);
   for (auto& [i, v] : g_subs)
     vtt_free(v);
@@ -513,7 +538,7 @@ void video_load(const VidSource* s)
   }
   Source src{s->manifest ? s->manifest : "", s->license ? s->license : "",
              s->headers ? s->headers : "", s->start, s->audio ? s->audio : "",
-             s->subs ? s->subs : ""};
+             s->subs ? s->subs : "", s->maxHeight};
   g_seekTo = -1;
   g_audioReq = -1;
   g_subReq = false;
@@ -562,6 +587,10 @@ void video_sub_text(char* out, size_t cap, double delay)
 }
 double video_time(void) { return g_pos; }
 double video_duration(void) { return g_dur; }
+double video_loaded(void) { return g_loaded; }
+int video_starved(void) { return g_state == VID_PLAYING && Clock::now() - g_wetAt.load() >= DRY_AFTER; }
+int video_height(void) { return g_height; }
+int video_lines(int* out, int max) { return g_state == VID_IDLE ? 0 : IsaVideoLines(out, max); }
 VidState video_state(void) { return static_cast<VidState>(g_state.load()); }
 const char* video_error(void)
 {

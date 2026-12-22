@@ -12,8 +12,9 @@ Protected video is unlocked only by the TV's own Widevine system; the app does n
 
 - Films and Series with filters and sorting, and search in Georgian or English
 - Continue Watching and progress shared with the Cavea website
+- Watchlist, shared with the Cavea website
 - Profiles, your plan, and the devices signed in to your account
-- Subtitles with adjustable look and delay, audio language, episodes list, skip intro and next episode in the player
+- Subtitles with adjustable look and delay, audio language, picture quality, episodes list, skip intro and next episode in the player
 - Home Studio and Player Studio: colour, poster size, clock, subtitle look, seek step, skip intro
 - Magic Remote pointer and wheel
 - App language: English or Georgian

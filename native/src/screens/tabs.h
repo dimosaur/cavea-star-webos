@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* The top bar, as StremioOrigin's: Settings and Search in a pill of glass at the left, Films, Home and Series in one
-   capsule in the middle, whose profile it is and the time at the right. Left / Right open Films, Home and Series as they
-   pass over them; OK opens the others; Down or OK goes into the page. OK on the name offers the other profiles. */
+/* The top bar, as StremioOrigin's: Settings and Search in a pill of glass at the left, Films, Home, Series and Watchlist
+   in one capsule in the middle, whose profile it is and the time at the right. Left / Right open those four as they pass
+   over them; OK opens the others; Down or OK goes into the page. OK on the name offers the other profiles.
+   Watchlist is there only while something is on it. */
 #ifndef CAVEA_TABS_H
 #define CAVEA_TABS_H
 int  tabs_on(void);     /* the bar has the focus */

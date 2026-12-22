@@ -3,6 +3,28 @@
 Each `## <version>` section becomes the notes of that GitHub release and the
 "What's new" of the Homebrew Channel page. Use paragraphs, `- ` lists and `### ` headings.
 
+## 1.2.0
+
+A watchlist, profiles you can change, and a choice of picture quality.
+
+### New
+
+- Watchlist tab: what your profile saved, shared with the Cavea website. Films and series have a button to add or remove them, and the tab is there while the list has something
+- Profiles can be renamed, given another picture or deleted: Settings > Profiles > Edit profiles
+- Picture quality: the player's button lists the qualities the film has, and Settings > Playback sets one for every film. Auto follows the connection, a chosen quality stays
+- The seek bar shows how much is loaded ahead
+- A message when Cavea will not save your progress, because the film or episode was removed from the watch history
+- Episodes that need a subscription in a free series have a badge, and the button says Subscribe or Buy instead of Play when your account cannot watch the title. With a paid plan the badge says Included
+
+### Changed
+
+- A film loads further ahead: as much as the memory of the TV allows, up to 5 minutes
+- When the connection cannot keep up, the player says so instead of showing a still picture, and goes on as soon as there is more
+
+### Fixed
+
+- When the picture quality changes with the connection, the film goes on instead of getting stuck
+
 ## 1.1.0
 
 Films and Series tabs, search, profiles and a new Settings.

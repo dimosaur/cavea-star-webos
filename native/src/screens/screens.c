@@ -16,6 +16,7 @@ void screens_init(void) {
   app_register(SCR_HOME, home_screen());
   app_register(SCR_FILMS, films_screen());
   app_register(SCR_SERIES, series_screen());
+  app_register(SCR_WATCHLIST, watchlist_screen());
   app_register(SCR_TITLE, title_screen());
   app_register(SCR_PLAYER, player_screen());
   app_register(SCR_LOGIN, login_screen());

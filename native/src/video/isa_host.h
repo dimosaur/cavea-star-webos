@@ -26,6 +26,8 @@ struct IsaStream
 
 // set: the add-on's downloads give up (leaving a stream must not wait out a stalled one)
 void IsaSetAbortFlag(const std::atomic<bool>* flag);
+// The film's video qualities, in lines, highest first: how many (0 unknown).
+int IsaVideoLines(int* out, int max);
 
 class IsaHost
 {
@@ -38,7 +40,8 @@ public:
   bool Open(const std::string& url,
             const std::string& mimeType,
             const std::map<std::string, std::string>& props,
-            const std::string& audioLang = "");
+            const std::string& audioLang = "",
+            int maxHeight = 0); // the picture's lines, the nearest at most, kept; 0: as the connection carries
   // The add-on opens an encrypted stream even when its decryption failed, and then calls it clear: Refused
   // tells. CdmNotReady: because the TV's CDM did not start, which another try can cure.
   bool Refused() const;
@@ -57,8 +60,14 @@ public:
   DEMUX_PACKET* Read();
   static void Free(DEMUX_PACKET* packet);
   int TotalTimeMs();
+  // How far the film is downloaded, in seconds; 0 unknown. ForgetLoaded: before going back.
+  double LoadedTo() const;
+  void ForgetLoaded();
   // From the key frame near it. False: the streams may be gone, and Read would only say the end.
   bool SeekTime(double seconds);
+  // At a stream-change packet: the add-on gives nothing more of a stream whose quality changed until it is opened
+  // again. RefreshStreams once the packets before it are fed.
+  void ReopenStreams();
   void RefreshStreams();
   void Close();
 

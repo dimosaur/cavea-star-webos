@@ -52,15 +52,18 @@ typedef struct { const char *v, *lb; } Opt;
 static const Opt AUDIO[] = { { "", "Original" }, { "ka", "Georgian" }, { "en", "English" }, { "ru", "Russian" } };
 static const Opt SUBS[] = { { "", "Off" }, { "ka", "Georgian" }, { "en", "English" }, { "ru", "Russian" } };
 static const Opt COUNT[] = { { "3", NULL }, { "6", NULL }, { "10", NULL }, { "15", NULL } }; /* (NULL: so many seconds) */
+static const Opt QUAL[] = { { "", "Auto" }, { "1080", "1080p" }, { "720", "720p" }, { "480", "480p" }, { "360", "360p" } };
 static const Opt EARLY[] = { { "0", "Off" }, { "5", NULL }, { "10", NULL }, { "30", NULL } };
 #define O(a) a, (int)(sizeof a / sizeof *a)
-enum { R_NEXT, R_COUNT, R_EARLY, R_AUDIO, R_SUBS, R_ASK, R_LOG, R_DEVICES, R_KA, R_EN, R_FIXED, R_PROF = 40 /* + a profile; the one after the last: Add */ };
+enum { R_NEXT, R_COUNT, R_EARLY, R_QUALITY, R_AUDIO, R_SUBS, R_EDIT, R_ASK, R_LOG, R_DEVICES, R_KA, R_EN, R_FIXED, R_PROF = 40 /* + a profile; the one after the last: Add */ };
 static const struct { const char *name, *desc, *key; const Opt *o; int n; const char *def; } ROW[R_FIXED] = { /* (no choices: a switch) */
   [R_NEXT] = { "Play the next episode by itself", NULL, "autoNext", NULL, 0, "true" },
   [R_COUNT] = { "Countdown before it", NULL, "nextSecs", O(COUNT), "6" },
   [R_EARLY] = { "Start a little earlier", "When going on with something", "resumeBack", O(EARLY), "0" },
+  [R_QUALITY] = { "Picture quality", "Auto follows the connection, a chosen one stays", "quality", O(QUAL), "" },
   [R_AUDIO] = { "Audio language", NULL, "playAudio", O(AUDIO), "" },
   [R_SUBS] = { "Subtitles", NULL, "playSubs", O(SUBS), "" },
+  [R_EDIT] = { "Edit profiles", "Rename, change the picture or delete" },
   [R_ASK] = { "Ask who's watching at start", NULL, "askProfile", NULL, 0, "true" },
   [R_LOG] = { "Debug log", "For bug reports. Stays on this TV; may show what was played", "debugLog", NULL, 0, "false" },
   [R_DEVICES] = { "Devices", "Where this account is signed in" },
@@ -92,7 +95,8 @@ static int is_prof(int r) { return r >= R_PROF; }
 static int is_lang(int r) { return r == R_KA || r == R_EN; }
 static const char *value_of(int r) { return store_get(ROW[r].key, ROW[r].def); }
 static int nopts(int r) { return is_prof(r) ? 0 : ROW[r].n; }
-static int is_switch(int r) { return r < R_FIXED && !is_lang(r) && r != R_DEVICES && !nopts(r); }
+static int is_link(int r) { return r == R_DEVICES || r == R_EDIT; } /* opens something of its own */
+static int is_switch(int r) { return r < R_FIXED && !is_lang(r) && !is_link(r) && !nopts(r); }
 static int switch_on(int r) { return !strcmp(value_of(r), "true"); }
 static const char *opt_label(int r, int i) {
   static char b[MAX_OPTS][24];
@@ -104,7 +108,11 @@ static int chosen(int r) { /* -1: none of them (a language picked in the player)
   return -1;
 }
 static void set(int r, int i) { store_set(ROW[r].key, ROW[r].o[i].v); }
-static const char *value_text(int r) { int i = chosen(r); return i >= 0 ? opt_label(r, i) : ui_lang_name(value_of(r)); }
+static const char *value_text(int r) {
+  static char b[32]; int i = chosen(r);
+  if (i < 0 && r == R_QUALITY) { snprintf(b, sizeof b, "%dp", atoi(value_of(r))); return b; } /* one picked in the player */
+  return i >= 0 ? opt_label(r, i) : ui_lang_name(value_of(r));
+}
 static const char *row_name(int r) { return is_lang(r) ? ROW[r].name : tr(ROW[r].name); }
 static const char *row_desc(int r) { return r < R_FIXED && ROW[r].desc ? tr(ROW[r].desc) : NULL; }
 
@@ -116,10 +124,10 @@ static void build(void) {
   int np; cavea_profiles(&np); S.n = 0;
 #define ADD(r) S.rows[S.n++] = (r)
   switch (S.cat) {
-  case C_PLAY: ADD(R_NEXT); if (switch_on(R_NEXT)) ADD(R_COUNT); ADD(R_EARLY); break;
+  case C_PLAY: ADD(R_NEXT); if (switch_on(R_NEXT)) ADD(R_COUNT); ADD(R_EARLY); ADD(R_QUALITY); break;
   case C_AUDIO: ADD(R_AUDIO); ADD(R_SUBS); break;
   case C_ACCT: if (cavea_signed_in()) ADD(R_DEVICES); break;
-  case C_PROF: for (int i = 0; i < np + (np && np < CV_PROFILES_ALLOWED); i++) ADD(R_PROF + i); if (np > 1) ADD(R_ASK); break;
+  case C_PROF: for (int i = 0; i < np + (np && np < CV_PROFILES_ALLOWED); i++) ADD(R_PROF + i); if (np) ADD(R_EDIT); if (np > 1) ADD(R_ASK); break;
   case C_LANG: ADD(R_KA); ADD(R_EN); break;
   case C_ABOUT: ADD(R_LOG); break;
   }
@@ -152,7 +160,7 @@ static void flip(int r) {
 }
 static void prof_chosen(int ok, const char *err, void *ud) {
   (void)ud; S.busy = 0;
-  char m[128]; snprintf(m, sizeof m, tr("Watching as %s"), cavea_user_name());
+  char m[256]; snprintf(m, sizeof m, tr("Watching as %s"), cavea_user_name());
   app_toast(ok ? m : tr(err));
 }
 static void row_ok(void) {
@@ -165,6 +173,7 @@ static void row_ok(void) {
     S.busy = 1; cavea_choose_profile(p[i].id, prof_chosen, NULL);
   } else if (is_lang(r)) store_set("contentLang", r == R_KA ? "ka" : "en");
   else if (is_switch(r)) flip(r);
+  else if (r == R_EDIT) whos_edit();
   else if (r == R_DEVICES) { if (S.nss) { S.zone = Z_PICK; S.pickRow = r; S.pickAt = app_now(); S.pick = 0; S.confirmUntil = 0; tween_set(&S.pl, 0); tween_set(&S.top, 0); } }
   else { S.zone = Z_PICK; S.pickRow = r; S.pickAt = app_now(); S.pick = chosen(r) > 0 ? chosen(r) : 0; tween_set(&S.pl, 0); }
 }
@@ -245,7 +254,7 @@ static int key(int k) {
   case K_UP: case K_DOWN: if (!step_row(k == K_DOWN ? 1 : -1)) nudge_start(&S.nudge, k); return 1;
   case K_LEFT: case K_RIGHT:
     if (is_prof(r)) { int j = S.row + d; if (j >= 0 && j < S.n && S.y[j] == S.y[S.row]) S.row = j; else if (d < 0) S.zone = Z_CATS; else nudge_start(&S.nudge, k); }
-    else if (is_lang(r) || r == R_DEVICES) { if (d < 0) S.zone = Z_CATS; else if (r == R_DEVICES) row_ok(); else nudge_start(&S.nudge, k); }
+    else if (is_lang(r) || is_link(r)) { if (d < 0) S.zone = Z_CATS; else if (is_link(r)) row_ok(); else nudge_start(&S.nudge, k); }
     else if (is_switch(r)) { if (switch_on(r) != (d > 0)) flip(r); else nudge_start(&S.nudge, k); }
     else { int i = chosen(r), to = i < 0 ? 0 : i + d; if (to < 0 || to >= n) nudge_start(&S.nudge, k); else { set(r, to); changed(d); } }
     return 1;
@@ -398,8 +407,8 @@ static void draw_row(int i, float X, float Y) {
   if (is_prof(r)) { draw_card(i, x, y); return; }
   float fk = a->fk.v, L = x + 24, R = x + CLW - 24, cy = y + h / 2, rw; const char *d = row_desc(r);
   if (is_lang(r)) { if (!strcmp(store_get("contentLang", "en"), "ka") == (r == R_KA)) icon_draw("check", R - 28, cy - 14, 28, col_mix(ACC3 | 0xff000000u, ACC_FG, fk)); rw = 60; }
-  else if (r == R_DEVICES) {
-    char v[32]; if (S.nss) snprintf(v, sizeof v, "%d", S.nss); else snprintf(v, sizeof v, "%s", S.ssFailed ? "–" : "…");
+  else if (is_link(r)) {
+    char v[32] = ""; if (r == R_DEVICES) { if (S.nss) snprintf(v, sizeof v, "%d", S.nss); else snprintf(v, sizeof v, "%s", S.ssFailed ? "–" : "…"); }
     uint32_t c = col_mix(ACC3 | 0xff000000u, ACC_FG, fk); line(v, R - 34, cy, 28, 600, c, 0, ALIGN_RIGHT); icon_draw("k_right", R - 22, cy - 11, 22, c); rw = 110;
   }
   else if (is_switch(r)) { lglass_switch(R - 64, cy - 18, 64, 36, a->dot, a->dot, f); rw = 88; }
@@ -499,7 +508,7 @@ static void draw_keys(void) {
   } else if (S.zone == Z_PICK) { x += ui_key_hint(x, cy, K_OK, tr("Choose"), c) + 40; ui_key_hint(x, cy, K_BACK, tr("Cancel"), c); }
   else {
     if (is_prof(r)) { int n; cavea_profiles(&n); x += ui_key_hint(x, cy, K_OK, r - R_PROF < n ? tr("Choose") : tr("Add profile"), c) + 40; }
-    else if (is_lang(r) || is_switch(r) || r == R_DEVICES) x += ui_key_hint(x, cy, K_OK, is_lang(r) ? tr("Choose") : r == R_DEVICES ? tr("Open") : tr("Change"), c) + 40;
+    else if (is_lang(r) || is_switch(r) || is_link(r)) x += ui_key_hint(x, cy, K_OK, is_lang(r) ? tr("Choose") : is_link(r) ? tr("Open") : tr("Change"), c) + 40;
     else { x += ui_key_hint(x, cy, K_LEFT, NULL, c) + 8; x += ui_key_hint(x, cy, K_RIGHT, tr("Change"), c) + 40; x += ui_key_hint(x, cy, K_OK, tr("All choices"), c) + 40; }
     ui_key_hint(x, cy, K_BACK, tr("Go to the categories"), c);
   }

@@ -68,7 +68,7 @@ typedef struct { int stop, n; float h; Item it[24]; } Card;
 static struct {
   int which, demo, on, stop, in /* the focus in the card */, sel, dir; double at, stepAt, sceneAt[MAXSTOP]; float round /* the picture's corners, in Settings */; int stepped, stepDir, held /* the press that went into the card: not a step yet */;
   Card c, old; Tween ry, cy, ch, cf, inK, fx, fy, fw, fh, fr, ff, rk, scene[MAXSTOP], sw; Nudge nudge;
-  GfxTarget page, soft[2]; int broken; char seen[256]; double drawnAt, seenAt; int again;
+  GfxTarget page, soft[2]; int broken; char seen[512]; double drawnAt, seenAt; int again;
 } T;
 
 static int done(void) { return T.stop == NSTOP[T.which] - 1; }
@@ -210,7 +210,7 @@ static void end(void) { T.on = 0; preview(0); drop(); }
    to come, and once after them (they fade in) */
 static void page_tick(int pw, int ph) {
   if (T.broken) return;
-  unsigned rows = home_rows(!T.seen[0]), miss; const CvTitle *f = home_first(); const char *art = f ? f->banner : ""; char a[256]; double now = app_now(); int other;
+  unsigned rows = home_rows(!T.seen[0]), miss; const CvTitle *f = home_first(); const char *art = f ? f->banner : ""; char a[sizeof T.seen]; double now = app_now(); int other;
   if (T.page.w != pw || T.page.h != ph) {
     gfx_target_free(&T.page); T.seen[0] = 0;
     if (!gfx_target_create(&T.page, pw, ph) || (!T.soft[0].fbo && (!gfx_target_create(&T.soft[0], SOFT_W, SOFT_H) || !gfx_target_create(&T.soft[1], SOFT_W, SOFT_H)))) { T.broken = 1; drop(); return; }
@@ -306,7 +306,7 @@ static void draw_player(void) {
     t = app_now() - T.sceneAt[P_SEEK]; int n = (int)(fmod(t, 3.6) / 0.6), d = player_seek_step(); char s[40]; if (n > 3) n = 3;
     player_seek_text(n * d, s, sizeof s);
     gfx_opacity_push(a); gfx_rrect_v(0, SB_H * 0.6f, SB_W, SB_H * 0.4f, T.round, BLACK_A(0), BLACK_A(190)); gfx_rrect_v(0, 0, SB_W, 240, T.round, BLACK_A(120), BLACK_A(0));
-    player_bar(fmin(at + n * d, len), len, 0, n > 0, 1, s, n ? 1 : 0); player_clock(len - at); gfx_opacity_pop();
+    player_bar(fmin(at + n * d, len), len, 0, 0, n > 0, 1, s, n ? 1 : 0); player_clock(len - at); gfx_opacity_pop();
   }
   if ((a = T.scene[P_SKIP].v) > 0.003f && strcmp(store_get("skipIntro", "show"), "off")) {
     t = app_now() - T.sceneAt[P_SKIP]; int self = !strcmp(store_get("skipIntro", "show"), "auto"); double m = self ? fmod(t, 5.4) : t; const char *lb = tr("Skip intro");

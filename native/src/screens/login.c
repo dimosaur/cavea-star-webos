@@ -47,7 +47,7 @@ static void leave(void) { stop_editing(); memset(L.pass, 0, sizeof L.pass); }
 static void done(int ok, const char *err, void *ud) {
   L.busy = 0;
   if (ok) {
-    char m[160]; snprintf(m, sizeof m, tr("Signed in as %s"), cavea_user_name());
+    char m[256]; snprintf(m, sizeof m, tr("Signed in as %s"), cavea_user_name());
     app_toast(cavea_user_name()[0] ? m : tr("Signed in with your cavea.plus account"));
     if (app_screen() == SCR_LOGIN) { app_back(); whos_known(1); } /* (Back may have left it already) */
   } else snprintf(L.err, sizeof L.err, "%s", tr(err ? err : "Sign-in failed"));

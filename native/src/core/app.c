@@ -17,7 +17,7 @@ static Scr stack[STACK_MAX];
 static int depth, quitting, held;
 static unsigned frame;
 static double lastKeyAt;
-static char toast[200];
+static char toast[400]; /* (Georgian: 3 bytes a letter) */
 static float toastLeft;
 
 uint32_t ACC = 0xffd840fb, ACC2 = 0xffe57dff, ACC3 = 0xfff0b3ff, ACC_FG = 0xffffffff; /* 0xAARRGGBB */
@@ -247,7 +247,8 @@ void app_draw(void) {
   }
   ptr_frame(); /* (the pointer looks at what was just drawn) */
 }
-void app_toast(const char *msg) { snprintf(toast, sizeof toast, "%s", msg); toastLeft = 3.5f; }
+void app_toast_for(const char *msg, float secs) { snprintf(toast, sizeof toast, "%s", msg); toastLeft = secs; }
+void app_toast(const char *msg) { app_toast_for(msg, 3.5f); }
 
 double app_now(void) { return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
 unsigned app_frame(void) { return frame; }
